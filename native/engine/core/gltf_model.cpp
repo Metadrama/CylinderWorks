@@ -1,7 +1,7 @@
 #define CGLTF_IMPLEMENTATION
 #include "engine/core/cgltf.h"
 #include "engine/core/gltf_model.h"
-#include <android/log.h>
+#include "engine/core/log.h"
 
 namespace engine {
 
@@ -74,7 +74,7 @@ GltfModel::~GltfModel() {
 void GltfModel::InitializeShader() {
     if (shaderRefCount_ == 0) {
         if (!shader_.Compile(kDefaultVertexShader, kDefaultFragmentShader)) {
-            __android_log_print(ANDROID_LOG_ERROR, kTag, "Failed to compile GLTF shader");
+            ENGINE_LOGE(kTag, "Failed to compile GLTF shader");
         }
     }
     shaderRefCount_++;
@@ -93,13 +93,13 @@ bool GltfModel::Load(const void* data, size_t size) {
     cgltf_result result = cgltf_parse(&options, data, size, &gltf_data);
 
     if (result != cgltf_result_success) {
-        __android_log_print(ANDROID_LOG_ERROR, kTag, "Failed to parse GLTF data: %d", (int)result);
+        ENGINE_LOGE(kTag, "Failed to parse GLTF data: %d", (int)result);
         return false;
     }
 
     result = cgltf_load_buffers(&options, gltf_data, nullptr);
     if (result != cgltf_result_success) {
-        __android_log_print(ANDROID_LOG_ERROR, kTag, "Failed to load GLTF buffers: %d", (int)result);
+        ENGINE_LOGE(kTag, "Failed to load GLTF buffers: %d", (int)result);
         cgltf_free(gltf_data);
         return false;
     }
@@ -217,7 +217,7 @@ void GltfModel::Draw(const Mat4& viewProj, const Mat4& model, const Vec3& camera
     // Lazy shader compile: the GL context is only guaranteed current here.
     if (shader_.Id() == 0) {
         if (!shader_.Compile(kDefaultVertexShader, kDefaultFragmentShader)) {
-            __android_log_print(ANDROID_LOG_ERROR, kTag, "Failed to compile GLTF shader");
+            ENGINE_LOGE(kTag, "Failed to compile GLTF shader");
             return;
         }
     }

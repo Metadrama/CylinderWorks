@@ -5,6 +5,7 @@
 #include <gdk/gdkx.h>
 #endif
 
+#include "engine/platform/linux/desktop_host.h"
 #include "flutter/generated_plugin_registrant.h"
 
 struct _MyApplication {
@@ -59,6 +60,16 @@ static void my_application_activate(GApplication* application) {
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
 
+  // Mount the offscreen GLES3 renderer behind the shared Dart UI. The asset
+  // directory is resolved relative to the bundle so the host can load the same
+  // three GLBs the Android build ships.
+  g_autofree gchar* exe = g_file_read_link("/proc/self/exe", nullptr);
+  g_autofree gchar* exe_dir = exe ? g_path_get_dirname(exe) : g_strdup(".");
+  g_autofree gchar* assets_dir = g_build_filename(exe_dir, "data", "flutter_assets", nullptr);
+  const int64_t texture_id = cw_desktop_host_create(fl_view_get_engine(view), assets_dir);
+  g_object_set_data(G_OBJECT(view), "cw-texture-id",
+                    GINT_TO_POINTER(static_cast<int>(texture_id)));
+
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
 
@@ -94,7 +105,9 @@ static void my_application_startup(GApplication* application) {
 static void my_application_shutdown(GApplication* application) {
   //MyApplication* self = MY_APPLICATION(object);
 
-  // Perform any actions required at application shutdown.
+  // Tear the renderer down while the Flutter engine is still alive: the texture
+  // registrar and the channels it owns must outlive the GL context.
+  cw_desktop_host_destroy();
 
   G_APPLICATION_CLASS(my_application_parent_class)->shutdown(application);
 }

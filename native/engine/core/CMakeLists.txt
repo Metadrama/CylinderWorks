@@ -4,6 +4,7 @@ add_library(engine_core STATIC
     shader_program.cpp
     gltf_model.cpp
     engine_core.cpp
+    scene_renderer.cpp
 )
 
 target_include_directories(engine_core

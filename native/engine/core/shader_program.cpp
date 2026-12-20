@@ -1,6 +1,6 @@
 #include "shader_program.h"
 
-#include <android/log.h>
+#include "engine/core/log.h"
 
 namespace engine {
 
@@ -39,7 +39,7 @@ bool ShaderProgram::Compile(const char* vertexSrc, const char* fragmentSrc) {
         std::string log;
         log.resize(static_cast<std::size_t>(logLength));
         glGetProgramInfoLog(program_, logLength, nullptr, log.data());
-        __android_log_print(ANDROID_LOG_ERROR, kTag, "Program link failed: %s", log.c_str());
+        ENGINE_LOGE(kTag, "Program link failed: %s", log.c_str());
 
         glDeleteProgram(program_);
         program_ = 0;
@@ -76,7 +76,7 @@ GLuint ShaderProgram::CompileShader(GLenum type, const char* source) {
         std::string log;
         log.resize(static_cast<std::size_t>(logLength));
         glGetShaderInfoLog(shader, logLength, nullptr, log.data());
-        __android_log_print(ANDROID_LOG_ERROR, kTag, "Shader compile failed: %s", log.c_str());
+        ENGINE_LOGE(kTag, "Shader compile failed: %s", log.c_str());
         glDeleteShader(shader);
         return 0;
     }

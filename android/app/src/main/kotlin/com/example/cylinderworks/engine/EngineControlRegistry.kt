@@ -16,6 +16,10 @@ object EngineControlRegistry {
         fun setAngleDegrees(degrees: Float)
         fun controls(): Map<String, Any?>
 
+        // Adaptive resolution.
+        fun setResolutionScaleLocked(locked: Boolean)
+        fun setResolutionScale(scale: Float)
+
         // Camera
         fun orbit(dx: Float, dy: Float)
         fun pan(dx: Float, dy: Float)

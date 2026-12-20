@@ -42,6 +42,12 @@ class EngineRendererView(private val context: Context) : PlatformView, SurfaceHo
             this@EngineRendererView.setAngleDegrees(degrees)
         override fun controls(): Map<String, Any?> = this@EngineRendererView.controls()
 
+        override fun setResolutionScaleLocked(locked: Boolean) =
+            this@EngineRendererView.setResolutionScaleLocked(locked)
+
+        override fun setResolutionScale(scale: Float) =
+            this@EngineRendererView.setResolutionScale(scale)
+
         override fun orbit(dx: Float, dy: Float) {
             if (rendererHandle != 0L) NativeBridge.nativeOrbit(rendererHandle, dx, dy)
         }
@@ -178,6 +184,14 @@ class EngineRendererView(private val context: Context) : PlatformView, SurfaceHo
 
     fun setAngleDegrees(degrees: Float) {
         if (rendererHandle != 0L) NativeBridge.nativeSetAngleDegrees(rendererHandle, degrees)
+    }
+
+    fun setResolutionScaleLocked(locked: Boolean) {
+        if (rendererHandle != 0L) NativeBridge.nativeSetResolutionScaleLocked(rendererHandle, locked)
+    }
+
+    fun setResolutionScale(scale: Float) {
+        if (rendererHandle != 0L) NativeBridge.nativeSetResolutionScale(rendererHandle, scale)
     }
 
     fun controls(): Map<String, Any?> {

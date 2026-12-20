@@ -8,13 +8,10 @@
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
 
-#include "engine/core/camera.h"
-#include "engine/platform/android/egl_context.h"
-#include "engine/core/grid_plane.h"
 #include "engine/core/diagnostics.h"
 #include "engine/core/engine_core.h"
-#include "engine/core/math_types.h"
-#include "engine/core/shader_program.h"
+#include "engine/core/scene_renderer.h"
+#include "engine/platform/android/egl_context.h"
 
 namespace engine {
 
@@ -51,10 +48,17 @@ public:
     void SetAngleDegrees(float degrees);
     void FillControls(float* rpm, bool* paused, int* visibleMask, float* angleDeg) const;
 
+    // Adaptive resolution: locked pins the scale; unlocked follows the pixel
+    // budget and the frame-time governor.
+    void SetResolutionScaleLocked(bool locked);
+    void SetResolutionScale(float scale);
+
 private:
     void InitializeGlResourcesLocked();
     void DestroyGlResourcesLocked();
     void ClearSurfaceLocked();
+    void DestroyTargetLocked();
+    bool EnsureTargetLocked(int width, int height);
 
     void RenderFrame(int64_t frameTimeNanos);
     static void FrameCallback(int64_t frameTimeNanos, void* data);
@@ -70,17 +74,15 @@ private:
     ANativeWindow* window_{nullptr};
 
     EglContext egl_{};
-    OrbitCamera camera_{};
-    ShaderProgram shader_{};
-    GridPlane gridPlane_{};
-    EngineCore engineCore_{};
+    SceneRenderer scene_{};
 
-    GLint uViewProj_{-1};
-    GLint uModel_{-1};
-    GLint uCameraPos_{-1};
-    GLint uExtent_{-1};
-    GLint uMajorStep_{-1};
-    GLint uMinorStep_{-1};
+    // Offscreen target the scene rasterises into at the adaptive resolution,
+    // then blitted (scaled) onto the window surface.
+    GLuint targetFbo_{0};
+    GLuint targetTexture_{0};
+    GLuint targetDepth_{0};
+    int targetWidth_{0};
+    int targetHeight_{0};
 
     int width_{0};
     int height_{0};

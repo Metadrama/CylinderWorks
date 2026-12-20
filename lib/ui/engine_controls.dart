@@ -36,9 +36,13 @@ class EngineControlsState {
 
 /// Interactive evaluation panel: part visibility, crank speed, pause, angle.
 class EngineControlsPanel extends StatefulWidget {
-  const EngineControlsPanel({super.key, this.onStateChanged});
+  const EngineControlsPanel({super.key, this.onStateChanged, this.compact = false});
 
   final ValueChanged<EngineControlsState>? onStateChanged;
+
+  /// Compact mode is the phone layout: the panel spans the dock width instead
+  /// of a fixed 300 px card, and secondary help text is dropped.
+  final bool compact;
 
   @override
   State<EngineControlsPanel> createState() => _EngineControlsPanelState();
@@ -48,6 +52,7 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
   EngineControlsState _state = EngineControlsState();
   bool _draggingSpeed = false;
   bool _draggingAngle = false;
+  bool _adaptiveResolution = true;
   double _sliderRpm = 90.0;
   double _sliderAngle = 0.0;
   Timer? _poll;
@@ -122,6 +127,11 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
     await _send('setPartVisible', {'part': part, 'visible': visible});
   }
 
+  Future<void> _setAdaptiveResolution(bool adaptive) async {
+    setState(() => _adaptiveResolution = adaptive);
+    await _send('setResolutionScaleLocked', {'locked': !adaptive});
+  }
+
   Future<void> _setAngle(double deg) async {
     setState(() {
       _sliderAngle = deg;
@@ -138,13 +148,14 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
   @override
   Widget build(BuildContext context) {
     final s = _state;
+    final compact = widget.compact;
     return Container(
-      width: 300,
+      width: compact ? null : 300,
       decoration: BoxDecoration(
-        color: Colors.black.withOpacity(0.55),
+        color: compact ? Colors.transparent : Colors.black.withOpacity(0.55),
         borderRadius: BorderRadius.circular(12),
       ),
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+      padding: compact ? EdgeInsets.zero : const EdgeInsets.fromLTRB(12, 10, 12, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -166,6 +177,12 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
               _partChip(0, 'Crank', s.visible(0)),
               _partChip(1, 'Rod', s.visible(1)),
               _partChip(2, 'Piston', s.visible(2)),
+              _partChip(
+                -1,
+                'Adaptive res',
+                _adaptiveResolution,
+                onTap: () => _setAdaptiveResolution(!_adaptiveResolution),
+              ),
             ],
           ),
           const SizedBox(height: 10),
@@ -235,18 +252,20 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
               ),
             ],
           ),
-          const SizedBox(height: 2),
-          const Text('Drag to scrub the crank angle (auto-pauses for inspection)',
-              style: TextStyle(fontSize: 10, color: Colors.white54)),
+          if (!compact) ...[
+            const SizedBox(height: 2),
+            const Text('Drag to scrub the crank angle (auto-pauses for inspection)',
+                style: TextStyle(fontSize: 10, color: Colors.white54)),
+          ],
         ],
       ),
     );
   }
 
-  Widget _partChip(int part, String label, bool on) {
+  Widget _partChip(int part, String label, bool on, {VoidCallback? onTap}) {
     return InkWell(
       borderRadius: BorderRadius.circular(20),
-      onTap: () => _setVisible(part, !on),
+      onTap: onTap ?? () => _setVisible(part, !on),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
         decoration: BoxDecoration(

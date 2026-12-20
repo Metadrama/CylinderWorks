@@ -120,6 +120,9 @@ Java_com_example_cylinderworks_engine_NativeBridge_nativeGetDiagnostics(JNIEnv* 
     putDouble("frameTimeMs", snapshot.frameTimeMs);
     putInt("surfaceWidth", snapshot.surfaceWidth);
     putInt("surfaceHeight", snapshot.surfaceHeight);
+    putInt("renderWidth", snapshot.renderWidth);
+    putInt("renderHeight", snapshot.renderHeight);
+    putDouble("renderScale", snapshot.renderScale);
     putInt("frameCount", snapshot.frameCount);
     putBool("eglReady", snapshot.eglReady ? JNI_TRUE : JNI_FALSE);
     putString("gpuRenderer", snapshot.gpuRenderer);
@@ -517,6 +520,24 @@ void engine_renderer_get_controls(int64_t handle, float* rpm, int* paused, int* 
     if (paused) {
         *paused = pausedBool ? 1 : 0;
     }
+}
+
+// Adaptive resolution, exposed over the C ABI so a non-Android host (the Linux
+// desktop texture host) can pin the scale or read the effective one.
+void engine_renderer_set_resolution_scale_locked(int64_t handle, int locked) {
+    auto* renderer = FromPointer(handle);
+    if (!renderer) {
+        return;
+    }
+    renderer->SetResolutionScaleLocked(locked != 0);
+}
+
+void engine_renderer_set_resolution_scale(int64_t handle, float scale) {
+    auto* renderer = FromPointer(handle);
+    if (!renderer) {
+        return;
+    }
+    renderer->SetResolutionScale(scale);
 }
 
 }  // extern "C"

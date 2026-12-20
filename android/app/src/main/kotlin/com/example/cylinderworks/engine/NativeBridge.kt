@@ -29,4 +29,8 @@ object NativeBridge {
     external fun nativeSetPartVisible(handle: Long, part: Int, visible: Boolean)
     external fun nativeSetAngleDegrees(handle: Long, degrees: Float)
     external fun nativeGetControls(handle: Long): Map<String, Any?>?
+
+    // Adaptive resolution.
+    external fun nativeSetResolutionScaleLocked(handle: Long, locked: Boolean)
+    external fun nativeSetResolutionScale(handle: Long, scale: Float)
 }

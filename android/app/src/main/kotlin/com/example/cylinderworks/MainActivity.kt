@@ -85,6 +85,16 @@ class MainActivity : FlutterActivity() {
 						controller.resetCamera()
 						result.success(controller.controls())
 					}
+					"setResolutionScaleLocked" -> {
+						val locked = call.argument<Boolean>("locked") ?: true
+						controller.setResolutionScaleLocked(locked)
+						result.success(controller.controls())
+					}
+					"setResolutionScale" -> {
+						val scale = (call.argument<Number>("scale") ?: 1.0).toFloat()
+						controller.setResolutionScale(scale)
+						result.success(controller.controls())
+					}
 					"getControls" -> result.success(controller.controls())
 					else -> result.notImplemented()
 				}

@@ -54,6 +54,11 @@ add_subdirectory(${FLUTTER_MANAGED_DIR})
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk+-3.0)
 
+# Desktop renderer host (offscreen GLES3 -> Flutter texture). Added before the
+# runner so the runner can link it directly.
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../native/engine/platform/linux"
+                 "${CMAKE_BINARY_DIR}/cw_desktop_host")
+
 # Application build; see runner/CMakeLists.txt.
 add_subdirectory("runner")
 

@@ -13,6 +13,9 @@ class DiagnosticsSnapshot {
     this.frameTimeMs,
     this.surfaceWidth,
     this.surfaceHeight,
+    this.renderWidth,
+    this.renderHeight,
+    this.renderScale,
     this.frameCount,
     this.gpuRenderer,
     this.gpuVendor,
@@ -29,6 +32,12 @@ class DiagnosticsSnapshot {
   final double? frameTimeMs;
   final int? surfaceWidth;
   final int? surfaceHeight;
+
+  /// The size the scene is actually rasterised at (adaptive resolution), plus
+  /// the scale that produced it. Equals the surface size when scale is 1.0.
+  final int? renderWidth;
+  final int? renderHeight;
+  final double? renderScale;
   final int? frameCount;
   final String? gpuRenderer;
   final String? gpuVendor;
@@ -75,6 +84,9 @@ class DiagnosticsSnapshot {
       frameTimeMs: other.frameTimeMs ?? frameTimeMs,
       surfaceWidth: other.surfaceWidth ?? surfaceWidth,
       surfaceHeight: other.surfaceHeight ?? surfaceHeight,
+      renderWidth: other.renderWidth ?? renderWidth,
+      renderHeight: other.renderHeight ?? renderHeight,
+      renderScale: other.renderScale ?? renderScale,
       frameCount: other.frameCount ?? frameCount,
       gpuRenderer: other.gpuRenderer ?? gpuRenderer,
       gpuVendor: other.gpuVendor ?? gpuVendor,
@@ -119,6 +131,9 @@ class DiagnosticsSnapshot {
       frameTimeMs: _asDouble(map['frameTimeMs']),
       surfaceWidth: _asInt(map['surfaceWidth']),
       surfaceHeight: _asInt(map['surfaceHeight']),
+      renderWidth: _asInt(map['renderWidth']),
+      renderHeight: _asInt(map['renderHeight']),
+      renderScale: _asDouble(map['renderScale']),
       frameCount: _asInt(map['frameCount']),
       gpuRenderer: _cast<String>(map['gpuRenderer']),
       gpuVendor: _cast<String>(map['gpuVendor']),
@@ -134,9 +149,12 @@ class DiagnosticsSnapshot {
 }
 
 class MonitoringOverlay extends StatefulWidget {
-  const MonitoringOverlay({super.key, required this.onClose});
+  const MonitoringOverlay({super.key, required this.onClose, this.compact = false});
 
   final VoidCallback onClose;
+
+  /// Phone layout: a denser card that fits the available width.
+  final bool compact;
 
   @override
   State<MonitoringOverlay> createState() => _MonitoringOverlayState();
@@ -187,6 +205,12 @@ class _MonitoringOverlayState extends State<MonitoringOverlay> {
     final surfaceLabel = _snapshot.surfaceWidth != null && _snapshot.surfaceHeight != null
         ? '${_snapshot.surfaceWidth}×${_snapshot.surfaceHeight}'
         : null;
+    final renderLabel = _snapshot.renderWidth != null &&
+            _snapshot.renderHeight != null &&
+            _snapshot.renderScale != null
+        ? '${_snapshot.renderWidth}×${_snapshot.renderHeight} '
+            '(${(_snapshot.renderScale! * 100).toStringAsFixed(0)}%)'
+        : null;
     final vendorLabel = (_snapshot.gpuVendor?.isNotEmpty ?? false) ? _snapshot.gpuVendor : null;
     final deviceParts = <String>[];
     if (_snapshot.deviceManufacturer?.isNotEmpty ?? false) {
@@ -202,9 +226,10 @@ class _MonitoringOverlayState extends State<MonitoringOverlay> {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       elevation: 6,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(minWidth: 240, maxWidth: 320),
+        constraints: BoxConstraints(minWidth: widget.compact ? 0 : 240, maxWidth: 330),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          padding: EdgeInsets.symmetric(
+              horizontal: widget.compact ? 12 : 16, vertical: widget.compact ? 8 : 12),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -230,11 +255,11 @@ class _MonitoringOverlayState extends State<MonitoringOverlay> {
               ),
               const SizedBox(height: 8),
               _InfoLine(label: 'Rendering', value: _snapshot.renderingLabel),
-              if (_snapshot.gpuVersion != null && _snapshot.gpuVersion!.isNotEmpty)
+              if (!widget.compact && _snapshot.gpuVersion != null && _snapshot.gpuVersion!.isNotEmpty)
                 _InfoLine(label: 'GL', value: _snapshot.gpuVersion!),
-              if (vendorLabel != null)
+              if (!widget.compact && vendorLabel != null)
                 _InfoLine(label: 'Vendor', value: vendorLabel),
-              if (deviceLabel != null)
+              if (!widget.compact && deviceLabel != null)
                 _InfoLine(label: 'Device', value: deviceLabel),
               if (_hasChannel)
                 _InfoLine(
@@ -243,11 +268,12 @@ class _MonitoringOverlayState extends State<MonitoringOverlay> {
                 )
               else
                 const _InfoLine(label: 'Pipeline', value: 'Channel unavailable'),
-              _InfoLine(
-                label: 'FFI/Ffigen',
-                value: ffiEnabled ? 'enabled' : 'disabled',
-              ),
-              const SizedBox(height: 8),
+              if (!widget.compact)
+                _InfoLine(
+                  label: 'FFI/Ffigen',
+                  value: ffiEnabled ? 'enabled' : 'disabled',
+                ),
+              SizedBox(height: widget.compact ? 4 : 8),
               Row(
                 children: [
                   Expanded(child: _MetricTile(title: 'FPS', value: _snapshot.fpsLabel)),
@@ -259,7 +285,11 @@ class _MonitoringOverlayState extends State<MonitoringOverlay> {
                 const SizedBox(height: 8),
                 _InfoLine(label: 'Viewport', value: surfaceLabel),
               ],
-              if (_snapshot.frameCountLabel != null) ...[
+              if (renderLabel != null) ...[
+                const SizedBox(height: 8),
+                _InfoLine(label: 'Render', value: renderLabel),
+              ],
+              if (!widget.compact && _snapshot.frameCountLabel != null) ...[
                 const SizedBox(height: 8),
                 _InfoLine(label: 'Frames', value: _snapshot.frameCountLabel!),
               ],

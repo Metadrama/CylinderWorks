@@ -16,9 +16,6 @@ namespace engine {
 
 namespace {
 constexpr const char* kTag = "EngineRenderer";
-constexpr float kMajorStep = 1.0f;
-constexpr float kMinorStep = 0.1f;
-constexpr float kPlaneExtent = 200.0f;
 
 void CopyGlString(const GLubyte* source, std::array<char, 128>& destination) {
     if (!source) {
@@ -27,55 +24,6 @@ void CopyGlString(const GLubyte* source, std::array<char, 128>& destination) {
     }
     std::snprintf(destination.data(), destination.size(), "%s", reinterpret_cast<const char*>(source));
 }
-
-const char* kVertexShaderSrc = R"(#version 300 es
-layout(location = 0) in vec3 aPosition;
-uniform mat4 uViewProj;
-uniform mat4 uModel;
-uniform float uExtent;
-out vec3 vWorldPos;
-out vec3 vLocalPos;
-void main() {
-    vec4 world = uModel * vec4(aPosition.x * uExtent, aPosition.y, aPosition.z * uExtent, 1.0);
-    vWorldPos = world.xyz;
-    vLocalPos = aPosition;
-    gl_Position = uViewProj * world;
-}
-)";
-
-const char* kFragmentShaderSrc = R"(#version 300 es
-precision mediump float;
-in vec3 vWorldPos;
-in vec3 vLocalPos;
-uniform vec3 uCameraPos;
-uniform float uMajorStep;
-uniform float uMinorStep;
-out vec4 fragColor;
-
-float gridLine(float coord, float stepSize) {
-    float coordScaled = coord / stepSize;
-    float derivative = fwidth(coordScaled);
-    float line = abs(fract(coordScaled - 0.5) - 0.5) / max(derivative, 0.01);
-    return 1.0 - clamp(line, 0.0, 1.0);
-}
-
-void main() {
-    float minor = max(gridLine(vWorldPos.x, uMinorStep), gridLine(vWorldPos.z, uMinorStep));
-    float major = max(gridLine(vWorldPos.x, uMajorStep), gridLine(vWorldPos.z, uMajorStep));
-
-    vec3 baseColor = vec3(0.08, 0.10, 0.14);
-    vec3 minorColor = vec3(0.25, 0.30, 0.45);
-    vec3 majorColor = vec3(0.60, 0.70, 0.95);
-
-    vec3 color = mix(baseColor, minorColor, minor * 0.8);
-    color = mix(color, majorColor, major);
-
-    float fade = clamp(1.2 - length(vLocalPos.xz), 0.0, 1.0);
-    color *= (fade * 0.8 + 0.2);
-
-    fragColor = vec4(color, 1.0);
-}
-)";
 
 }  // namespace
 
@@ -109,7 +57,7 @@ bool EngineRenderer::SetSurface(ANativeWindow* window) {
 
     width_ = egl_.Width();
     height_ = egl_.Height();
-    camera_.SetViewport(width_, height_);
+    scene_.SetViewSize(width_, height_);
 
     InitializeGlResourcesLocked();
     return true;
@@ -124,28 +72,27 @@ void EngineRenderer::Resize(int width, int height) {
     std::scoped_lock lock(mutex_);
     width_ = width;
     height_ = height;
-    camera_.SetViewport(width_, height_);
+    scene_.SetViewSize(width_, height_);
 }
 
 void EngineRenderer::Orbit(float deltaYaw, float deltaPitch) {
     std::scoped_lock lock(mutex_);
-    camera_.Orbit(deltaYaw, deltaPitch);
+    scene_.Orbit(deltaYaw, deltaPitch);
 }
 
 void EngineRenderer::Pan(float deltaX, float deltaY) {
     std::scoped_lock lock(mutex_);
-    camera_.Pan(deltaX, deltaY);
+    scene_.Pan(deltaX, deltaY);
 }
 
 void EngineRenderer::Zoom(float scaleDelta) {
     std::scoped_lock lock(mutex_);
-    camera_.Zoom(scaleDelta);
+    scene_.Zoom(scaleDelta);
 }
 
 void EngineRenderer::ResetCamera() {
     std::scoped_lock lock(mutex_);
-    camera_.Reset();
-    camera_.SetViewport(width_, height_);
+    scene_.ResetCamera();
 }
 
 void EngineRenderer::SetPreferredFrameRate(int fps) {
@@ -178,22 +125,9 @@ void EngineRenderer::InitializeGlResourcesLocked() {
         return;
     }
 
-    shader_.Destroy();
-    gridPlane_.Destroy();
-
-    if (!shader_.Compile(kVertexShaderSrc, kFragmentShaderSrc)) {
-        __android_log_print(ANDROID_LOG_ERROR, kTag, "Failed to compile shader program");
-        return;
-    }
-
-    uViewProj_ = glGetUniformLocation(shader_.Id(), "uViewProj");
-    uModel_ = glGetUniformLocation(shader_.Id(), "uModel");
-    uCameraPos_ = glGetUniformLocation(shader_.Id(), "uCameraPos");
-    uExtent_ = glGetUniformLocation(shader_.Id(), "uExtent");
-    uMajorStep_ = glGetUniformLocation(shader_.Id(), "uMajorStep");
-    uMinorStep_ = glGetUniformLocation(shader_.Id(), "uMinorStep");
-
-    gridPlane_.Initialize();
+    scene_.Initialize();
+    DestroyTargetLocked();
+    EnsureTargetLocked(scene_.RenderWidth(), scene_.RenderHeight());
 
     CopyGlString(glGetString(GL_RENDERER), gpuRenderer_);
     CopyGlString(glGetString(GL_VENDOR), gpuVendor_);
@@ -205,22 +139,82 @@ void EngineRenderer::InitializeGlResourcesLocked() {
 
 void EngineRenderer::DestroyGlResourcesLocked() {
     if (!egl_.IsValid()) {
-        shader_.Destroy();
-        gridPlane_.Destroy();
+        DestroyTargetLocked();
+        scene_.Destroy();
         return;
     }
 
     if (!egl_.MakeCurrent()) {
-        shader_.Destroy();
-        gridPlane_.Destroy();
+        DestroyTargetLocked();
+        scene_.Destroy();
         return;
     }
 
-    shader_.Destroy();
-    gridPlane_.Destroy();
+    DestroyTargetLocked();
+    scene_.Destroy();
 
     egl_.DetachCurrent();
     eglReleaseThread();
+}
+
+void EngineRenderer::DestroyTargetLocked() {
+    if (targetFbo_ != 0) {
+        glDeleteFramebuffers(1, &targetFbo_);
+        targetFbo_ = 0;
+    }
+    if (targetTexture_ != 0) {
+        glDeleteTextures(1, &targetTexture_);
+        targetTexture_ = 0;
+    }
+    if (targetDepth_ != 0) {
+        glDeleteRenderbuffers(1, &targetDepth_);
+        targetDepth_ = 0;
+    }
+    targetWidth_ = 0;
+    targetHeight_ = 0;
+}
+
+bool EngineRenderer::EnsureTargetLocked(int width, int height) {
+    if (width <= 0 || height <= 0) {
+        return false;
+    }
+    if (targetFbo_ != 0 && targetWidth_ == width && targetHeight_ == height) {
+        return true;
+    }
+    if (!egl_.IsValid() || !egl_.MakeCurrent()) {
+        return false;
+    }
+    DestroyTargetLocked();
+
+    glGenFramebuffers(1, &targetFbo_);
+    glBindFramebuffer(GL_FRAMEBUFFER, targetFbo_);
+
+    glGenTextures(1, &targetTexture_);
+    glBindTexture(GL_TEXTURE_2D, targetTexture_);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, targetTexture_, 0);
+
+    glGenRenderbuffers(1, &targetDepth_);
+    glBindRenderbuffer(GL_RENDERBUFFER, targetDepth_);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, targetDepth_);
+
+    const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    if (status != GL_FRAMEBUFFER_COMPLETE) {
+        __android_log_print(ANDROID_LOG_ERROR, kTag, "Offscreen framebuffer incomplete (0x%x)", status);
+        DestroyTargetLocked();
+        return false;
+    }
+
+    targetWidth_ = width;
+    targetHeight_ = height;
+    return true;
 }
 
 void EngineRenderer::ClearSurfaceLocked() {
@@ -259,32 +253,30 @@ void EngineRenderer::RenderFrame(int64_t frameTimeNanos) {
     }
     frameCounter_.fetch_add(1, std::memory_order_relaxed);
 
-    glViewport(0, 0, width_, height_);
-    glEnable(GL_DEPTH_TEST);
-    glClearColor(0.08f, 0.10f, 0.14f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    // The scene may shrink or grow its render target on this frame, so ask for
+    // the size it wants and (re)create the FBO before binding it.
+    if (scene_.ViewWidth() != width_ || scene_.ViewHeight() != height_) {
+        scene_.SetViewSize(width_, height_);
+    }
+    EnsureTargetLocked(scene_.RenderWidth(), scene_.RenderHeight());
 
-    glUseProgram(shader_.Id());
+    if (targetFbo_ != 0) {
+        glBindFramebuffer(GL_FRAMEBUFFER, targetFbo_);
+        scene_.Render(deltaSeconds);
 
-    const Mat4 model = Mat4::Identity();
-    const Mat4 view = camera_.ViewMatrix();
-    const Mat4 proj = camera_.ProjectionMatrix();
-    const Mat4 viewProj = Multiply(proj, view);
-
-    glUniformMatrix4fv(uViewProj_, 1, GL_FALSE, viewProj.Ptr());
-    glUniformMatrix4fv(uModel_, 1, GL_FALSE, model.Ptr());
-
-    const Vec3 eye = camera_.EyePosition();
-    glUniform3f(uCameraPos_, eye.x, eye.y, eye.z);
-
-    glUniform1f(uExtent_, kPlaneExtent);
-    glUniform1f(uMajorStep_, kMajorStep);
-    glUniform1f(uMinorStep_, kMinorStep);
-
-    gridPlane_.Draw();
-
-    engineCore_.Update(deltaSeconds);
-    engineCore_.Render(viewProj, eye);
+        // Scale the adaptive-resolution target up to the window surface.
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, targetFbo_);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        if (width_ > 0 && height_ > 0) {
+            glBlitFramebuffer(0, 0, targetWidth_, targetHeight_, 0, 0, width_, height_,
+                              GL_COLOR_BUFFER_BIT, GL_LINEAR);
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    } else {
+        // No offscreen target (should not happen): draw straight to the window.
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        scene_.Render(deltaSeconds);
+    }
 
     egl_.SwapBuffers();
 }
@@ -294,7 +286,7 @@ bool EngineRenderer::LoadCrankshaft(const void* data, size_t size) {
     if (!egl_.IsValid() || !egl_.MakeCurrent()) {
         return false;
     }
-    bool result = engineCore_.LoadCrankshaft(data, size);
+    bool result = scene_.Core().LoadCrankshaft(data, size);
     egl_.DetachCurrent();
     eglReleaseThread();
     return result;
@@ -305,7 +297,7 @@ bool EngineRenderer::LoadPiston(const void* data, size_t size) {
     if (!egl_.IsValid() || !egl_.MakeCurrent()) {
         return false;
     }
-    bool result = engineCore_.LoadPiston(data, size);
+    bool result = scene_.Core().LoadPiston(data, size);
     egl_.DetachCurrent();
     eglReleaseThread();
     return result;
@@ -316,7 +308,7 @@ bool EngineRenderer::LoadConnectingRod(const void* data, size_t size) {
     if (!egl_.IsValid() || !egl_.MakeCurrent()) {
         return false;
     }
-    bool result = engineCore_.LoadConnectingRod(data, size);
+    bool result = scene_.Core().LoadConnectingRod(data, size);
     egl_.DetachCurrent();
     eglReleaseThread();
     return result;
@@ -324,36 +316,46 @@ bool EngineRenderer::LoadConnectingRod(const void* data, size_t size) {
 
 void EngineRenderer::SetRpm(float rpm) {
     std::scoped_lock lock(mutex_);
-    engineCore_.SetRpm(rpm);
+    scene_.Core().SetRpm(rpm);
 }
 
 void EngineRenderer::SetPaused(bool paused) {
     std::scoped_lock lock(mutex_);
-    engineCore_.SetPaused(paused);
+    scene_.Core().SetPaused(paused);
 }
 
 void EngineRenderer::SetPartVisible(int part, bool visible) {
     std::scoped_lock lock(mutex_);
-    engineCore_.SetPartVisible(part, visible);
+    scene_.Core().SetPartVisible(part, visible);
 }
 
 void EngineRenderer::SetAngleDegrees(float degrees) {
     std::scoped_lock lock(mutex_);
-    engineCore_.SetAngleDegrees(degrees);
+    scene_.Core().SetAngleDegrees(degrees);
 }
 
 void EngineRenderer::FillControls(float* rpm, bool* paused, int* visibleMask, float* angleDeg) const {
     std::scoped_lock lock(mutex_);
-    if (rpm) *rpm = engineCore_.Rpm();
-    if (paused) *paused = engineCore_.Paused();
+    if (rpm) *rpm = scene_.Core().Rpm();
+    if (paused) *paused = scene_.Core().Paused();
     if (visibleMask) {
         int mask = 0;
         for (int i = 0; i < 3; ++i) {
-            if (engineCore_.PartVisible(i)) mask |= (1 << i);
+            if (scene_.Core().PartVisible(i)) mask |= (1 << i);
         }
         *visibleMask = mask;
     }
-    if (angleDeg) *angleDeg = engineCore_.AngleDegrees();
+    if (angleDeg) *angleDeg = scene_.Core().AngleDegrees();
+}
+
+void EngineRenderer::SetResolutionScaleLocked(bool locked) {
+    std::scoped_lock lock(mutex_);
+    scene_.SetResolutionScaleLocked(locked);
+}
+
+void EngineRenderer::SetResolutionScale(float scale) {
+    std::scoped_lock lock(mutex_);
+    scene_.SetResolutionScale(scale);
 }
 
 void EngineRenderer::FrameCallback(int64_t frameTimeNanos, void* data) {
@@ -437,6 +439,9 @@ void EngineRenderer::FillDiagnostics(DiagnosticsSnapshot* outSnapshot) const {
     std::scoped_lock lock(mutex_);
     outSnapshot->surfaceWidth = width_;
     outSnapshot->surfaceHeight = height_;
+    outSnapshot->renderWidth = scene_.RenderWidth();
+    outSnapshot->renderHeight = scene_.RenderHeight();
+    outSnapshot->renderScale = scene_.RenderScale();
     std::snprintf(outSnapshot->gpuRenderer, sizeof(outSnapshot->gpuRenderer), "%s", gpuRenderer_.data());
     std::snprintf(outSnapshot->gpuVendor, sizeof(outSnapshot->gpuVendor), "%s", gpuVendor_.data());
     std::snprintf(outSnapshot->gpuVersion, sizeof(outSnapshot->gpuVersion), "%s", gpuVersion_.data());
