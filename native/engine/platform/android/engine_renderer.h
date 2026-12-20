@@ -31,6 +31,7 @@ public:
     void Orbit(float deltaYaw, float deltaPitch);
     void Pan(float deltaX, float deltaY);
     void Zoom(float scaleDelta);
+    void ResetCamera();
 
     void SetPreferredFrameRate(int fps);
 
@@ -42,6 +43,13 @@ public:
     bool LoadCrankshaft(const void* data, size_t size);
     bool LoadPiston(const void* data, size_t size);
     bool LoadConnectingRod(const void* data, size_t size);
+
+    // Interactive controls forwarded to EngineCore.
+    void SetRpm(float rpm);
+    void SetPaused(bool paused);
+    void SetPartVisible(int part, bool visible);
+    void SetAngleDegrees(float degrees);
+    void FillControls(float* rpm, bool* paused, int* visibleMask, float* angleDeg) const;
 
 private:
     void InitializeGlResourcesLocked();

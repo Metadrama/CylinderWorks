@@ -35,8 +35,10 @@ private:
     int viewportWidth_{1};
     int viewportHeight_{1};
 
-    float minDistance_{0.5f};
-    float maxDistance_{50.0f};
+    // The engine is ~1.7 units tall, so stop short of 1.2 to avoid clipping
+    // through the crank, and cap the far end so the model stays readable.
+    float minDistance_{1.2f};
+    float maxDistance_{20.0f};
 };
 
 }  // namespace engine

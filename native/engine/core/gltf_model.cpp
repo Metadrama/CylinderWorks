@@ -8,8 +8,7 @@ namespace engine {
 namespace {
 constexpr const char* kTag = "GltfModel";
 
-const char* kDefaultVertexShader = R"(
-#version 300 es
+const char* kDefaultVertexShader = R"(#version 300 es
 layout(location = 0) in vec3 aPosition;
 layout(location = 1) in vec3 aNormal;
 uniform mat4 uViewProj;
@@ -24,27 +23,34 @@ void main() {
 }
 )";
 
-const char* kDefaultFragmentShader = R"(
-#version 300 es
+const char* kDefaultFragmentShader = R"(#version 300 es
 precision mediump float;
 in vec3 vNormal;
 in vec3 vWorldPos;
 uniform vec3 uCameraPos;
+uniform vec3 uBaseColor;
 out vec4 fragColor;
 void main() {
     vec3 N = normalize(vNormal);
-    vec3 L = normalize(vec3(1.0, 1.0, 1.0)); // Fixed light direction
+    vec3 L = normalize(vec3(0.6, 0.9, 0.6));   // key light
+    vec3 L2 = normalize(vec3(-0.7, 0.35, -0.5)); // fill light
     vec3 V = normalize(uCameraPos - vWorldPos);
     vec3 H = normalize(L + V);
 
-    float diff = max(dot(N, L), 0.0);
-    float spec = pow(max(dot(N, H), 0.0), 32.0);
+    // Two-sided lighting: the meshes are not guaranteed to be wound front-facing,
+    // and back faces were previously rendered with N flipped (near-black).
+    float diff = max(abs(dot(N, L)), 0.0);
+    float fill = max(abs(dot(N, L2)), 0.0);
+    float spec = pow(max(abs(dot(N, H)), 0.0), 32.0);
 
-    vec3 ambient = vec3(0.1, 0.1, 0.12);
-    vec3 diffuse = vec3(0.4, 0.45, 0.5) * diff;
-    vec3 specular = vec3(0.3, 0.3, 0.3) * spec;
+    // Albedo comes from the glTF material (baseColorFactor), so each part shows
+    // its CAD appearance instead of one flat grey.
+    vec3 ambient = vec3(0.14, 0.15, 0.17);
+    vec3 diffuse = uBaseColor * diff;
+    vec3 fillTerm = uBaseColor * 0.22 * fill;
+    vec3 specular = vec3(0.20, 0.20, 0.20) * spec;
 
-    fragColor = vec4(ambient + diffuse + specular, 1.0);
+    fragColor = vec4(clamp(ambient + diffuse + fillTerm + specular, 0.0, 1.0), 1.0);
 }
 )";
 
@@ -54,7 +60,10 @@ ShaderProgram GltfModel::shader_;
 int GltfModel::shaderRefCount_ = 0;
 
 GltfModel::GltfModel() {
-    InitializeShader();
+    // NOTE: the GL context is not necessarily current when models are
+    // constructed (EngineCore is built before the EGL surface exists), so the
+    // shader is compiled lazily on first Draw() instead of here.
+    shaderRefCount_++;
 }
 
 GltfModel::~GltfModel() {
@@ -169,6 +178,15 @@ bool GltfModel::Load(const void* data, size_t size) {
                 glMesh.count = (GLsizei)posAttr->count;
             }
 
+            // Material base colour: the GLBs carry a glTF material
+            // (pbrMetallicRoughness.baseColorFactor); use its RGB as albedo.
+            if (prim.material) {
+                const cgltf_float* c = prim.material->pbr_metallic_roughness.base_color_factor;
+                glMesh.baseColor[0] = c[0];
+                glMesh.baseColor[1] = c[1];
+                glMesh.baseColor[2] = c[2];
+            }
+
             meshes_.push_back(glMesh);
             glBindVertexArray(0);
         }
@@ -196,17 +214,27 @@ void GltfModel::Destroy() {
 void GltfModel::Draw(const Mat4& viewProj, const Mat4& model, const Vec3& cameraPos) {
     if (!isLoaded_) return;
 
+    // Lazy shader compile: the GL context is only guaranteed current here.
+    if (shader_.Id() == 0) {
+        if (!shader_.Compile(kDefaultVertexShader, kDefaultFragmentShader)) {
+            __android_log_print(ANDROID_LOG_ERROR, kTag, "Failed to compile GLTF shader");
+            return;
+        }
+    }
+
     glUseProgram(shader_.Id());
     
     GLint uViewProj = glGetUniformLocation(shader_.Id(), "uViewProj");
     GLint uModel = glGetUniformLocation(shader_.Id(), "uModel");
     GLint uCameraPos = glGetUniformLocation(shader_.Id(), "uCameraPos");
+    GLint uBaseColor = glGetUniformLocation(shader_.Id(), "uBaseColor");
 
     glUniformMatrix4fv(uViewProj, 1, GL_FALSE, viewProj.Ptr());
     glUniformMatrix4fv(uModel, 1, GL_FALSE, model.Ptr());
     glUniform3f(uCameraPos, cameraPos.x, cameraPos.y, cameraPos.z);
 
     for (const auto& mesh : meshes_) {
+        glUniform3f(uBaseColor, mesh.baseColor[0], mesh.baseColor[1], mesh.baseColor[2]);
         glBindVertexArray(mesh.vao);
         if (mesh.ebo) {
             glDrawElements(GL_TRIANGLES, mesh.count, GL_UNSIGNED_INT, nullptr);

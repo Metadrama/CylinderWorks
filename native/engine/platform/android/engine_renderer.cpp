@@ -28,8 +28,7 @@ void CopyGlString(const GLubyte* source, std::array<char, 128>& destination) {
     std::snprintf(destination.data(), destination.size(), "%s", reinterpret_cast<const char*>(source));
 }
 
-const char* kVertexShaderSrc = R"(
-#version 300 es
+const char* kVertexShaderSrc = R"(#version 300 es
 layout(location = 0) in vec3 aPosition;
 uniform mat4 uViewProj;
 uniform mat4 uModel;
@@ -44,8 +43,7 @@ void main() {
 }
 )";
 
-const char* kFragmentShaderSrc = R"(
-#version 300 es
+const char* kFragmentShaderSrc = R"(#version 300 es
 precision mediump float;
 in vec3 vWorldPos;
 in vec3 vLocalPos;
@@ -142,6 +140,12 @@ void EngineRenderer::Pan(float deltaX, float deltaY) {
 void EngineRenderer::Zoom(float scaleDelta) {
     std::scoped_lock lock(mutex_);
     camera_.Zoom(scaleDelta);
+}
+
+void EngineRenderer::ResetCamera() {
+    std::scoped_lock lock(mutex_);
+    camera_.Reset();
+    camera_.SetViewport(width_, height_);
 }
 
 void EngineRenderer::SetPreferredFrameRate(int fps) {
@@ -316,6 +320,40 @@ bool EngineRenderer::LoadConnectingRod(const void* data, size_t size) {
     egl_.DetachCurrent();
     eglReleaseThread();
     return result;
+}
+
+void EngineRenderer::SetRpm(float rpm) {
+    std::scoped_lock lock(mutex_);
+    engineCore_.SetRpm(rpm);
+}
+
+void EngineRenderer::SetPaused(bool paused) {
+    std::scoped_lock lock(mutex_);
+    engineCore_.SetPaused(paused);
+}
+
+void EngineRenderer::SetPartVisible(int part, bool visible) {
+    std::scoped_lock lock(mutex_);
+    engineCore_.SetPartVisible(part, visible);
+}
+
+void EngineRenderer::SetAngleDegrees(float degrees) {
+    std::scoped_lock lock(mutex_);
+    engineCore_.SetAngleDegrees(degrees);
+}
+
+void EngineRenderer::FillControls(float* rpm, bool* paused, int* visibleMask, float* angleDeg) const {
+    std::scoped_lock lock(mutex_);
+    if (rpm) *rpm = engineCore_.Rpm();
+    if (paused) *paused = engineCore_.Paused();
+    if (visibleMask) {
+        int mask = 0;
+        for (int i = 0; i < 3; ++i) {
+            if (engineCore_.PartVisible(i)) mask |= (1 << i);
+        }
+        *visibleMask = mask;
+    }
+    if (angleDeg) *angleDeg = engineCore_.AngleDegrees();
 }
 
 void EngineRenderer::FrameCallback(int64_t frameTimeNanos, void* data) {

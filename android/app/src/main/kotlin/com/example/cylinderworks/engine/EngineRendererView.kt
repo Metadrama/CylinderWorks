@@ -33,9 +33,36 @@ class EngineRendererView(private val context: Context) : PlatformView, SurfaceHo
 
     private var rendererHandle: Long = 0
 
+    private val controlAdapter = object : EngineControlRegistry.Controller {
+        override fun setRpm(rpm: Float) = this@EngineRendererView.setRpm(rpm)
+        override fun setPaused(paused: Boolean) = this@EngineRendererView.setPaused(paused)
+        override fun setPartVisible(part: Int, visible: Boolean) =
+            this@EngineRendererView.setPartVisible(part, visible)
+        override fun setAngleDegrees(degrees: Float) =
+            this@EngineRendererView.setAngleDegrees(degrees)
+        override fun controls(): Map<String, Any?> = this@EngineRendererView.controls()
+
+        override fun orbit(dx: Float, dy: Float) {
+            if (rendererHandle != 0L) NativeBridge.nativeOrbit(rendererHandle, dx, dy)
+        }
+
+        override fun pan(dx: Float, dy: Float) {
+            if (rendererHandle != 0L) NativeBridge.nativePan(rendererHandle, dx, dy)
+        }
+
+        override fun zoom(delta: Float) {
+            if (rendererHandle != 0L) NativeBridge.nativeZoom(rendererHandle, delta)
+        }
+
+        override fun resetCamera() {
+            if (rendererHandle != 0L) NativeBridge.nativeResetCamera(rendererHandle)
+        }
+    }
+
     init {
     rendererHandle = NativeBridge.nativeCreateRenderer()
     EngineDiagnosticsRegistry.register(this)
+    EngineControlRegistry.register(controlAdapter)
 
         surfaceView = object : SurfaceView(context) {
             override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -71,6 +98,7 @@ class EngineRendererView(private val context: Context) : PlatformView, SurfaceHo
         NativeBridge.nativeStop(rendererHandle)
         NativeBridge.nativeClearSurface(rendererHandle)
         EngineDiagnosticsRegistry.unregister(this)
+        EngineControlRegistry.unregister(controlAdapter)
         NativeBridge.nativeDestroyRenderer(rendererHandle)
         rendererHandle = 0
     }
@@ -132,6 +160,29 @@ class EngineRendererView(private val context: Context) : PlatformView, SurfaceHo
         return NativeBridge.nativeGetDiagnostics(rendererHandle)?.toMutableMap()
     }
 
+    // --- EngineControlRegistry.Controller ---------------------------------
+
+    fun setRpm(rpm: Float) {
+        if (rendererHandle != 0L) NativeBridge.nativeSetRpm(rendererHandle, rpm)
+    }
+
+    fun setPaused(paused: Boolean) {
+        if (rendererHandle != 0L) NativeBridge.nativeSetPaused(rendererHandle, paused)
+    }
+
+    fun setPartVisible(part: Int, visible: Boolean) {
+        if (rendererHandle != 0L) NativeBridge.nativeSetPartVisible(rendererHandle, part, visible)
+    }
+
+    fun setAngleDegrees(degrees: Float) {
+        if (rendererHandle != 0L) NativeBridge.nativeSetAngleDegrees(rendererHandle, degrees)
+    }
+
+    fun controls(): Map<String, Any?> {
+        if (rendererHandle == 0L) return emptyMap()
+        return NativeBridge.nativeGetControls(rendererHandle)?.toMutableMap() ?: emptyMap()
+    }
+
     private fun handleTouch(event: MotionEvent) {
         scaleDetector.onTouchEvent(event)
 
@@ -159,11 +210,15 @@ class EngineRendererView(private val context: Context) : PlatformView, SurfaceHo
                         lastSingleTouch.set(event.x, event.y)
                     }
                     InteractionMode.PAN -> {
-                        if (event.pointerCount >= 2 && !scaleDetector.isInProgress) {
+                        if (event.pointerCount >= 2) {
                             val centroid = computeCentroid(event)
-                            val dx = centroid.x - panAnchor.x
-                            val dy = centroid.y - panAnchor.y
-                            NativeBridge.nativePan(rendererHandle, dx, dy)
+                            // Keep the anchor current even while pinching, so the
+                            // view does not jump when the pinch ends and pan resumes.
+                            if (!scaleDetector.isInProgress) {
+                                val dx = centroid.x - panAnchor.x
+                                val dy = centroid.y - panAnchor.y
+                                NativeBridge.nativePan(rendererHandle, dx, dy)
+                            }
                             panAnchor = centroid
                         }
                     }

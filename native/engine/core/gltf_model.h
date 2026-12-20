@@ -13,6 +13,7 @@ struct GltfMesh {
     std::vector<GLuint> vbos;
     GLuint ebo{0};
     GLsizei count{0};
+    float baseColor[3]{1.0f, 1.0f, 1.0f};  // glTF material baseColorFactor (RGB)
 };
 
 class GltfModel {

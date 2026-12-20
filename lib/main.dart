@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import 'native/engine_renderer_bindings.dart';
 import 'native/engine_renderer_view.dart';
+import 'ui/camera_controls.dart';
+import 'ui/engine_controls.dart';
 import 'ui/monitoring_overlay.dart';
 
 void main() {
@@ -58,19 +60,27 @@ class _EngineRendererScreenState extends State<EngineRendererScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
-                        'CylinderWorks Renderer Prototype',
-                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                      ),
+                      Text('CylinderWorks Renderer Prototype',
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                       SizedBox(height: 8),
-                      Text('• One finger drag: orbit camera'),
-                      Text('• Two finger drag: pan target'),
-                      Text('• Pinch: zoom'),
+                      Text('• Drag: rotate view'),
+                      Text('• Two fingers: move object'),
+                      Text('• Pinch or +/-: zoom'),
                     ],
                   ),
                 ),
               ),
             ),
+          ),
+          const Positioned(
+            left: 16,
+            bottom: 24,
+            child: EngineControlsPanel(),
+          ),
+          const Positioned(
+            right: 24,
+            bottom: 24,
+            child: CameraControls(),
           ),
           if (_showDiagnostics)
             Positioned(

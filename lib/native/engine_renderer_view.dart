@@ -29,7 +29,10 @@ class EngineRendererView extends StatelessWidget {
       surfaceFactory: (context, controller) {
         return AndroidViewSurface(
           controller: controller as AndroidViewController,
-          gestureRecognizers: const <Factory<OneSequenceGestureRecognizer>>{},
+          // Let the native SurfaceView receive raw touches for orbit/pan/zoom.
+          gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
+            Factory<OneSequenceGestureRecognizer>(() => EagerGestureRecognizer()),
+          },
           hitTestBehavior: PlatformViewHitTestBehavior.opaque,
         );
       },

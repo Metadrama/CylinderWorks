@@ -33,5 +33,61 @@ class MainActivity : FlutterActivity() {
 					else -> result.notImplemented()
 				}
 			}
+
+		MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "engine/controls")
+			.setMethodCallHandler { call, result ->
+				val controller = com.example.cylinderworks.engine.EngineControlRegistry.current()
+				if (controller == null) {
+					result.success(null)
+					return@setMethodCallHandler
+				}
+				when (call.method) {
+					"setRpm" -> {
+						val rpm = (call.argument<Number>("rpm") ?: 0).toFloat()
+						controller.setRpm(rpm)
+						result.success(controller.controls())
+					}
+					"setPaused" -> {
+						val paused = call.argument<Boolean>("paused") ?: false
+						controller.setPaused(paused)
+						result.success(controller.controls())
+					}
+					"setPartVisible" -> {
+						val part = (call.argument<Number>("part") ?: 0).toInt()
+						val visible = call.argument<Boolean>("visible") ?: true
+						controller.setPartVisible(part, visible)
+						result.success(controller.controls())
+					}
+					"setAngleDegrees" -> {
+						val degrees = (call.argument<Number>("degrees") ?: 0).toFloat()
+						controller.setAngleDegrees(degrees)
+						result.success(controller.controls())
+					}
+					"orbit" -> {
+						controller.orbit(
+							(call.argument<Number>("dx") ?: 0).toFloat(),
+							(call.argument<Number>("dy") ?: 0).toFloat()
+						)
+						result.success(controller.controls())
+					}
+					"pan" -> {
+						controller.pan(
+							(call.argument<Number>("dx") ?: 0).toFloat(),
+							(call.argument<Number>("dy") ?: 0).toFloat()
+						)
+						result.success(controller.controls())
+					}
+					"zoom" -> {
+						controller.zoom((call.argument<Number>("delta") ?: 0).toFloat())
+						result.success(controller.controls())
+					}
+					"resetCamera" -> {
+						controller.resetCamera()
+						result.success(controller.controls())
+					}
+					"getControls" -> result.success(controller.controls())
+					else -> result.notImplemented()
+				}
+			}
 	}
 }
