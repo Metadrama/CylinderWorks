@@ -172,6 +172,8 @@ class EngineRendererView(private val context: Context) : PlatformView, SurfaceHo
 
     fun setPartVisible(part: Int, visible: Boolean) {
         if (rendererHandle != 0L) NativeBridge.nativeSetPartVisible(rendererHandle, part, visible)
+        val mask = controls()["visibleMask"]
+        Log.i(TAG, "PART_VIS part=$part visible=$visible -> mask=$mask")
     }
 
     fun setAngleDegrees(degrees: Float) {

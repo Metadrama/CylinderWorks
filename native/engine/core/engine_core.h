@@ -39,7 +39,7 @@ private:
     GltfModel connectingRod_;
 
     float angle_{0.0f};
-    float rpm_{1200.0f};
+    float rpm_{90.0f};
     bool paused_{false};
     bool partVisible_[3]{true, true, true};
 

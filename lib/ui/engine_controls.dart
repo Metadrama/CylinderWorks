@@ -8,7 +8,7 @@ const _kControlsChannel = MethodChannel('engine/controls');
 /// Mirrors the native EngineCore control state.
 class EngineControlsState {
   EngineControlsState({
-    this.rpm = 1200.0,
+    this.rpm = 90.0,
     this.paused = false,
     this.visibleMask = 7,
     this.angleDeg = 0.0,
@@ -26,7 +26,7 @@ class EngineControlsState {
     double asDouble(Object? v) => v is num ? v.toDouble() : 0.0;
     int asInt(Object? v) => v is num ? v.toInt() : 0;
     return EngineControlsState(
-      rpm: asDouble(map['rpm'] ?? 1200.0),
+      rpm: asDouble(map['rpm'] ?? 90.0),
       paused: map['paused'] == true,
       visibleMask: asInt(map['visibleMask'] ?? 7),
       angleDeg: asDouble(map['angleDeg']),
@@ -48,7 +48,7 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
   EngineControlsState _state = EngineControlsState();
   bool _draggingSpeed = false;
   bool _draggingAngle = false;
-  double _sliderRpm = 1200.0;
+  double _sliderRpm = 90.0;
   double _sliderAngle = 0.0;
   Timer? _poll;
 
