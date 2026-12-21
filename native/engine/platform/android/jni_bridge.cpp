@@ -376,7 +376,9 @@ Java_com_example_cylinderworks_engine_NativeBridge_nativeGetControls(JNIEnv* env
     bool paused = false;
     int mask = 0;
     float angleDeg = 0.0f;
-    renderer->FillControls(&rpm, &paused, &mask, &angleDeg);
+    float actualRpm = 0.0f;
+    int state = 0;
+    renderer->FillControls(&rpm, &paused, &mask, &angleDeg, &actualRpm, &state);
     float offsetX = 0.0f;
     float offsetZ = 0.0f;
     renderer->FillAssembly(&offsetX, &offsetZ);
@@ -442,6 +444,8 @@ Java_com_example_cylinderworks_engine_NativeBridge_nativeGetControls(JNIEnv* env
     putDouble("angleDeg", angleDeg);
     putDouble("offsetX", offsetX);
     putDouble("offsetZ", offsetZ);
+    putDouble("actualRpm", actualRpm);
+    putInt("state", state);
 
     env->DeleteLocalRef(hashMapClass);
     env->DeleteLocalRef(doubleClass);

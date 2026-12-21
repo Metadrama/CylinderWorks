@@ -8,25 +8,35 @@ const _kControlsChannel = MethodChannel('engine/controls');
 /// Mirrors the native EngineCore control state.
 class EngineControlsState {
   EngineControlsState({
-    this.rpm = 90.0,
+    this.rpm = 0.0,
+    this.actualRpm = 0.0,
+    this.state = 0,
     this.paused = false,
     this.visibleMask = 7,
     this.angleDeg = 0.0,
   });
 
+  /// Governor setpoint (what the slider asks for).
   final double rpm;
+  /// What the shaft is actually doing right now.
+  final double actualRpm;
+  /// 0 stopped, 1 cranking, 2 running.
+  final int state;
   final bool paused;
   final int visibleMask; // bit0 crank, bit1 rod, bit2 piston
   final double angleDeg;
 
   bool visible(int part) => (visibleMask & (1 << part)) != 0;
+  String get stateName => const ['Stopped', 'Cranking', 'Running'][state.clamp(0, 2)];
 
   static EngineControlsState fromMap(Object? map) {
     if (map is! Map) return EngineControlsState();
     double asDouble(Object? v) => v is num ? v.toDouble() : 0.0;
     int asInt(Object? v) => v is num ? v.toInt() : 0;
     return EngineControlsState(
-      rpm: asDouble(map['rpm'] ?? 90.0),
+      rpm: asDouble(map['rpm'] ?? 0.0),
+      actualRpm: asDouble(map['actualRpm'] ?? map['rpm'] ?? 0.0),
+      state: asInt(map['state'] ?? 0),
       paused: map['paused'] == true,
       visibleMask: asInt(map['visibleMask'] ?? 7),
       angleDeg: asDouble(map['angleDeg']),
@@ -53,7 +63,7 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
   bool _draggingSpeed = false;
   bool _draggingAngle = false;
   bool _adaptiveResolution = true;
-  double _sliderRpm = 90.0;
+  double _sliderRpm = 0.0;
   double _sliderAngle = 0.0;
   Timer? _poll;
 
@@ -105,6 +115,8 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
       _sliderRpm = rpm;
       _state = EngineControlsState(
         rpm: rpm,
+        actualRpm: _state.actualRpm,
+        state: _state.state,
         paused: _state.paused,
         visibleMask: _state.visibleMask,
         angleDeg: _state.angleDeg,
@@ -116,6 +128,8 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
   Future<void> _setPaused(bool paused) async {
     setState(() => _state = EngineControlsState(
           rpm: _state.rpm,
+          actualRpm: _state.actualRpm,
+          state: _state.state,
           paused: paused,
           visibleMask: _state.visibleMask,
           angleDeg: _state.angleDeg,
@@ -137,6 +151,8 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
       _sliderAngle = deg;
       _state = EngineControlsState(
         rpm: _state.rpm,
+        actualRpm: _state.actualRpm,
+        state: _state.state,
         paused: _state.paused,
         visibleMask: _state.visibleMask,
         angleDeg: deg,
@@ -192,7 +208,7 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
             children: [
               const Text('Speed', style: TextStyle(fontSize: 12)),
               const Spacer(),
-              Text('${_sliderRpm.toStringAsFixed(0)} rpm',
+              Text('${_state.actualRpm.toStringAsFixed(0)} rpm  ${_state.stateName}',
                   style: const TextStyle(fontSize: 12, color: Colors.white70)),
             ],
           ),

@@ -53,7 +53,8 @@ public:
     void MoveAssembly(float dx, float dy);  // drag on the ground plane
     void ResetAssembly();
     void SetPlaneOffset(float x, float z);
-    void FillControls(float* rpm, bool* paused, int* visibleMask, float* angleDeg) const;
+    void FillControls(float* rpm, bool* paused, int* visibleMask, float* angleDeg,
+                      float* actualRpm, int* state) const;
     void FillAssembly(float* offsetX, float* offsetZ) const;
 
     // Adaptive resolution: locked pins the scale; unlocked follows the pixel

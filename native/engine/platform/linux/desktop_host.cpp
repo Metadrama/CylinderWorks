@@ -417,6 +417,8 @@ FlValue* BuildControls(const DesktopHost* host) {
     fl_value_set_string_take(map, "angleDeg", fl_value_new_float(core.AngleDegrees()));
     fl_value_set_string_take(map, "offsetX", fl_value_new_float(core.PlaneOffsetX()));
     fl_value_set_string_take(map, "offsetZ", fl_value_new_float(core.PlaneOffsetZ()));
+    fl_value_set_string_take(map, "actualRpm", fl_value_new_float(core.ActualRpm()));
+    fl_value_set_string_take(map, "state", fl_value_new_int(static_cast<int>(core.State())));
     return map;
 }
 

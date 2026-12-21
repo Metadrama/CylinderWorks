@@ -399,10 +399,13 @@ void EngineRenderer::FillAssembly(float* offsetX, float* offsetZ) const {
     if (offsetZ) *offsetZ = scene_.Core().PlaneOffsetZ();
 }
 
-void EngineRenderer::FillControls(float* rpm, bool* paused, int* visibleMask, float* angleDeg) const {
+void EngineRenderer::FillControls(float* rpm, bool* paused, int* visibleMask, float* angleDeg,
+                                  float* actualRpm, int* state) const {
     std::scoped_lock lock(mutex_);
     if (rpm) *rpm = scene_.Core().Rpm();
     if (paused) *paused = scene_.Core().Paused();
+    if (actualRpm) *actualRpm = scene_.Core().ActualRpm();
+    if (state) *state = static_cast<int>(scene_.Core().State());
     if (visibleMask) {
         int mask = 0;
         for (int i = 0; i < 3; ++i) {

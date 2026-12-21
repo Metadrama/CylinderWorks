@@ -11,11 +11,90 @@ void EngineCore::Update(float deltaTime) {
     if (paused_) {
         return;
     }
-    // rpm = rotations per minute.
-    // rotations per second = rpm / 60
-    // radians per second = (rpm / 60) * 2 * PI
-    const float radiansPerSecond = (rpm_ / 60.0f) * 6.283185307f;
-    angle_ += radiansPerSecond * deltaTime;
+    // Clamp the step so a hitch (or a resumed window) cannot blow the
+    // integrator up: the governor is stiff and a 1 s dt would overshoot hard.
+    if (deltaTime < 0.0f) deltaTime = 0.0f;
+    if (deltaTime > 0.05f) deltaTime = 0.05f;
+
+    // Shaft dynamics: I dw/dt = T_drive - T_friction.
+    // Three phases, one integrator:
+    //   Stopped  - shaft dead, nothing turning
+    //   Cranking - starter motor drags it up to firing speed
+    //   Running  - governor holds the setpoint; fuel cut at 0 coasts down
+    const float targetOmega = (rpm_ / 60.0f) * 6.283185307f;
+    float driveTorque = 0.0f;
+
+    switch (state_) {
+        case RunState::Stopped:
+            if (rpm_ > 0.0f) {
+                state_ = RunState::Cranking;
+                crankTime_ = 0.0f;
+            }
+            break;
+
+        case RunState::Cranking:
+            // Starter motor: a real one has a torque-speed line, not a flat
+            // torque - stall torque at zero speed falling to zero at free
+            // speed. That gives a natural cranking speed (~240 rpm here)
+            // instead of winding up to the rev limit.
+            driveTorque = kStarterStallTorque * (1.0f - omega_ / kStarterFreeOmega);
+            if (driveTorque < 0.0f) driveTorque = 0.0f;
+            crankTime_ += deltaTime;
+            // The engine lights off once the starter has spun it for the
+            // compression cycles to build heat and the first charge catches.
+            if (crankTime_ >= kCrankSeconds) {
+                state_ = RunState::Running;
+                governorIntegral_ = 0.0f;
+            }
+            break;
+
+        case RunState::Running:
+            if (rpm_ <= 0.0f) {
+                driveTorque = 0.0f;  // fuel cut - coast down under friction
+                governorIntegral_ = 0.0f;
+            } else {
+                // PI governor on speed error. The integral term is what
+                // removes the droop: a pure P governor would hold 1188 rpm
+                // for a 1200 rpm setpoint, because 2.45 N m of friction
+                // needs 2.45 / Kp of standing error to be matched.
+                const float error = targetOmega - omega_;
+                governorIntegral_ += error * deltaTime;
+                // Anti-windup: cap the integral's authority at the torque
+                // limit so a long stall cannot charge it up to a huge value.
+                const float maxIntegral = maxTorque_ / kGovernorKi;
+                if (governorIntegral_ > maxIntegral) governorIntegral_ = maxIntegral;
+                if (governorIntegral_ < -maxIntegral) governorIntegral_ = -maxIntegral;
+                driveTorque = error * kGovernorKp + governorIntegral_ * kGovernorKi;
+                if (driveTorque > maxTorque_) driveTorque = maxTorque_;
+                if (driveTorque < -maxTorque_) driveTorque = -maxTorque_;
+            }
+            break;
+    }
+
+    // Friction opposes motion. The Coulomb part cannot push the shaft
+    // backwards through zero; the viscous part is proportional to speed.
+    float frictionTorque = viscousFriction_ * omega_;
+    if (omega_ > 0.0f) {
+        frictionTorque += coulombFriction_;
+    } else if (omega_ < 0.0f) {
+        frictionTorque -= coulombFriction_;
+    }
+    const float alpha = (driveTorque - frictionTorque) / inertia_;
+    omega_ += alpha * deltaTime;
+
+    // Coulomb friction alone must not reverse the shaft; and once it has
+    // coasted down it is Stopped again, waiting for a fresh start.
+    if (omega_ <= 0.0f) {
+        omega_ = 0.0f;
+        if (state_ == RunState::Running && rpm_ <= 0.0f) {
+            state_ = RunState::Stopped;
+        }
+    }
+    if (omega_ > (kMaxRpm / 60.0f) * 6.283185307f) {
+        omega_ = (kMaxRpm / 60.0f) * 6.283185307f;
+    }
+
+    angle_ += omega_ * deltaTime;
     while (angle_ > 6.283185307f) {
         angle_ -= 6.283185307f;
     }
@@ -24,10 +103,32 @@ void EngineCore::Update(float deltaTime) {
     }
 }
 
+const char* EngineCore::StateName() const {
+    switch (state_) {
+        case RunState::Stopped: return "stopped";
+        case RunState::Cranking: return "cranking";
+        case RunState::Running: return "running";
+    }
+    return "stopped";
+}
+
 void EngineCore::SetRpm(float rpm) {
     if (rpm < 0.0f) rpm = 0.0f;
     if (rpm > kMaxRpm) rpm = kMaxRpm;
     rpm_ = rpm;
+}
+
+void EngineCore::SetInertia(float kgMetresSquared) {
+    if (kgMetresSquared > 0.0001f) inertia_ = kgMetresSquared;
+}
+
+void EngineCore::SetFriction(float coulombTorque, float viscousCoeff) {
+    if (coulombTorque >= 0.0f) coulombFriction_ = coulombTorque;
+    if (viscousCoeff >= 0.0f) viscousFriction_ = viscousCoeff;
+}
+
+void EngineCore::SetMaxTorque(float newtonMetres) {
+    if (newtonMetres >= 0.0f) maxTorque_ = newtonMetres;
 }
 
 void EngineCore::SetPaused(bool paused) {
