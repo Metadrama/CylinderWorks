@@ -575,7 +575,7 @@ void engine_renderer_get_controls(int64_t handle, float* rpm, int* paused, int* 
         return;
     }
     bool pausedBool = false;
-    renderer->FillControls(rpm, &pausedBool, visibleMask, angleDeg);
+    renderer->FillControls(rpm, &pausedBool, visibleMask, angleDeg, nullptr, nullptr);
     if (paused) {
         *paused = pausedBool ? 1 : 0;
     }
