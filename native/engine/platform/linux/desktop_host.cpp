@@ -240,6 +240,18 @@ bool LoadEngineAssets(DesktopHost* host) {
     any |= LoadGlb(dir + "piston.glb",
                    [](void* c, const void* d, size_t s) { return static_cast<SceneRenderer*>(c)->Core().LoadPiston(d, s); },
                    &host->scene);
+    any |= LoadGlb(dir + "asm_static.glb",
+                   [](void* c, const void* d, size_t s) { return static_cast<SceneRenderer*>(c)->Core().LoadStaticAssembly(d, s); },
+                   &host->scene);
+    any |= LoadGlb(dir + "asm_wrist_pin.glb",
+                   [](void* c, const void* d, size_t s) { return static_cast<SceneRenderer*>(c)->Core().LoadWristPin(d, s); },
+                   &host->scene);
+    any |= LoadGlb(dir + "asm_driving_gear.glb",
+                   [](void* c, const void* d, size_t s) { return static_cast<SceneRenderer*>(c)->Core().LoadDrivingGear(d, s); },
+                   &host->scene);
+    any |= LoadGlb(dir + "asm_cam_train.glb",
+                   [](void* c, const void* d, size_t s) { return static_cast<SceneRenderer*>(c)->Core().LoadCamTrain(d, s); },
+                   &host->scene);
     Log("engine assets loaded=%s from %s", any ? "yes" : "no", dir.c_str());
     return any;
 }
@@ -370,6 +382,7 @@ void RenderLoop(DesktopHost* host) {
     host->scene.Initialize();
     host->scene.SetViewSize(host->viewWidth, host->viewHeight);
     LoadEngineAssets(host);
+    host->scene.FrameModel();
     host->glReady = true;
 
     while (host->running) {
@@ -402,6 +415,8 @@ FlValue* BuildControls(const DesktopHost* host) {
     }
     fl_value_set_string_take(map, "visibleMask", fl_value_new_int(mask));
     fl_value_set_string_take(map, "angleDeg", fl_value_new_float(core.AngleDegrees()));
+    fl_value_set_string_take(map, "offsetX", fl_value_new_float(core.PlaneOffsetX()));
+    fl_value_set_string_take(map, "offsetZ", fl_value_new_float(core.PlaneOffsetZ()));
     return map;
 }
 
@@ -528,6 +543,23 @@ void ControlsHandler(FlMethodChannel* /*channel*/, FlMethodCall* call, gpointer 
             host->viewHeight = h;
             scene.SetViewSize(w, h);
         }
+        Respond(call, BuildControls(host));
+        return;
+    }
+    if (g_strcmp0(method, "moveAssembly") == 0) {
+        scene.MoveAssemblyByScreenDelta(static_cast<float>(ArgDouble(args, "dx", 0.0)),
+                                        static_cast<float>(ArgDouble(args, "dy", 0.0)));
+        Respond(call, BuildControls(host));
+        return;
+    }
+    if (g_strcmp0(method, "resetAssembly") == 0) {
+        core.SetPlaneOffset(0.0f, 0.0f);
+        Respond(call, BuildControls(host));
+        return;
+    }
+    if (g_strcmp0(method, "setPlaneOffset") == 0) {
+        core.SetPlaneOffset(static_cast<float>(ArgDouble(args, "x", 0.0)),
+                            static_cast<float>(ArgDouble(args, "z", 0.0)));
         Respond(call, BuildControls(host));
         return;
     }

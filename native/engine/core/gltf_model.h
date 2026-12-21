@@ -25,9 +25,17 @@ public:
     void Destroy();
     void Draw(const Mat4& viewProj, const Mat4& model, const Vec3& cameraPos);
 
+    // Local-space bounds of the loaded geometry (valid once Load succeeds).
+    bool HasBounds() const { return hasBounds_; }
+    const Vec3& BoundsMin() const { return boundsMin_; }
+    const Vec3& BoundsMax() const { return boundsMax_; }
+
 private:
     std::vector<GltfMesh> meshes_;
     bool isLoaded_{false};
+    bool hasBounds_{false};
+    Vec3 boundsMin_{0.0f, 0.0f, 0.0f};
+    Vec3 boundsMax_{0.0f, 0.0f, 0.0f};
 
     static const char* kVertexShader;
     static const char* kFragmentShader;

@@ -15,6 +15,10 @@ public:
 
     void SetViewport(int width, int height);
 
+    // Aim the camera at `target` and pull back far enough that a sphere of
+    // `radius` around it fits in the viewport, whatever the aspect ratio.
+    void Frame(const Vec3& target, float radius);
+
     Mat4 ViewMatrix() const;
     Mat4 ProjectionMatrix() const;
     Vec3 EyePosition() const;

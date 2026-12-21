@@ -22,12 +22,18 @@ object NativeBridge {
     external fun nativeLoadCrankshaft(handle: Long, buffer: java.nio.ByteBuffer, size: Int): Boolean
     external fun nativeLoadPiston(handle: Long, buffer: java.nio.ByteBuffer, size: Int): Boolean
     external fun nativeLoadConnectingRod(handle: Long, buffer: java.nio.ByteBuffer, size: Int): Boolean
+    external fun nativeLoadStaticAssembly(handle: Long, buffer: java.nio.ByteBuffer, size: Int): Boolean
+    external fun nativeLoadWristPin(handle: Long, buffer: java.nio.ByteBuffer, size: Int): Boolean
+    external fun nativeLoadDrivingGear(handle: Long, buffer: java.nio.ByteBuffer, size: Int): Boolean
+    external fun nativeLoadCamTrain(handle: Long, buffer: java.nio.ByteBuffer, size: Int): Boolean
 
     // Interactive evaluation controls.
     external fun nativeSetRpm(handle: Long, rpm: Float)
     external fun nativeSetPaused(handle: Long, paused: Boolean)
     external fun nativeSetPartVisible(handle: Long, part: Int, visible: Boolean)
     external fun nativeSetAngleDegrees(handle: Long, degrees: Float)
+    external fun nativeMoveAssembly(handle: Long, dx: Float, dy: Float)
+    external fun nativeResetAssembly(handle: Long)
     external fun nativeGetControls(handle: Long): Map<String, Any?>?
 
     // Adaptive resolution.

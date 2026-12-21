@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'interaction_mode.dart';
+
 const _kControlsChannel = MethodChannel('engine/controls');
 
-/// Visible camera buttons: zoom in / out, reset view.
-/// Also documents the touch gestures so the viewport reads as interactive.
+/// Visible camera buttons: zoom in / out, reset view, and the assembly-move
+/// toggle. Also documents the touch gestures so the viewport reads as interactive.
 class CameraControls extends StatelessWidget {
   const CameraControls({super.key, this.compact = false});
 
@@ -30,11 +32,25 @@ class CameraControls extends StatelessWidget {
         _roundButton(Icons.remove, 'Zoom out', () => _send('zoom', {'delta': -0.55})),
         SizedBox(height: gap),
         _roundButton(Icons.center_focus_strong, 'Reset view', () => _send('resetCamera')),
+        SizedBox(height: gap),
+        ValueListenableBuilder<bool>(
+          valueListenable: assemblyMoveMode,
+          builder: (context, moving, _) => _roundButton(
+            Icons.open_with,
+            moving ? 'Move mode on' : 'Move assembly',
+            () {
+              final next = !moving;
+              assemblyMoveMode.value = next;
+              _send('setMoveMode', {'on': next});
+            },
+            active: moving,
+          ),
+        ),
       ],
     );
   }
 
-  Widget _roundButton(IconData icon, String tooltip, VoidCallback onTap) {
+  Widget _roundButton(IconData icon, String tooltip, VoidCallback onTap, {bool active = false}) {
     final size = compact ? 40.0 : 44.0;
     return Tooltip(
       message: tooltip,
@@ -45,9 +61,9 @@ class CameraControls extends StatelessWidget {
           width: size,
           height: size,
           decoration: BoxDecoration(
-            color: Colors.black.withOpacity(0.55),
+            color: active ? const Color(0xFF2E7D32) : Colors.black.withOpacity(0.55),
             borderRadius: BorderRadius.circular(size / 2),
-            border: Border.all(color: Colors.white24),
+            border: Border.all(color: active ? const Color(0xFF66BB6A) : Colors.white24),
           ),
           child: Icon(icon, size: compact ? 18 : 20, color: Colors.white),
         ),

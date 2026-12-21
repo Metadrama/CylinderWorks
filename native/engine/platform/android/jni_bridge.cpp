@@ -270,6 +270,38 @@ Java_com_example_cylinderworks_engine_NativeBridge_nativeLoadConnectingRod(JNIEn
     return renderer->LoadConnectingRod(data, size) ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeLoadStaticAssembly(JNIEnv* env, jclass /*clazz*/, jlong handle, jobject buffer, jint size) {
+    auto* renderer = FromHandle(handle);
+    if (!renderer) return JNI_FALSE;
+    void* data = env->GetDirectBufferAddress(buffer);
+    return renderer->LoadStaticAssembly(data, size) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeLoadWristPin(JNIEnv* env, jclass /*clazz*/, jlong handle, jobject buffer, jint size) {
+    auto* renderer = FromHandle(handle);
+    if (!renderer) return JNI_FALSE;
+    void* data = env->GetDirectBufferAddress(buffer);
+    return renderer->LoadWristPin(data, size) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeLoadDrivingGear(JNIEnv* env, jclass /*clazz*/, jlong handle, jobject buffer, jint size) {
+    auto* renderer = FromHandle(handle);
+    if (!renderer) return JNI_FALSE;
+    void* data = env->GetDirectBufferAddress(buffer);
+    return renderer->LoadDrivingGear(data, size) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeLoadCamTrain(JNIEnv* env, jclass /*clazz*/, jlong handle, jobject buffer, jint size) {
+    auto* renderer = FromHandle(handle);
+    if (!renderer) return JNI_FALSE;
+    void* data = env->GetDirectBufferAddress(buffer);
+    return renderer->LoadCamTrain(data, size) ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT void JNICALL
 Java_com_example_cylinderworks_engine_NativeBridge_nativeClearSurface(JNIEnv* env, jclass /*clazz*/, jlong handle) {
     auto* renderer = FromHandle(handle);
@@ -315,6 +347,24 @@ Java_com_example_cylinderworks_engine_NativeBridge_nativeSetAngleDegrees(JNIEnv*
     renderer->SetAngleDegrees(degrees);
 }
 
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeMoveAssembly(JNIEnv* env, jclass /*clazz*/, jlong handle, jfloat dx, jfloat dy) {
+    auto* renderer = FromHandle(handle);
+    if (!renderer) {
+        return;
+    }
+    renderer->MoveAssembly(dx, dy);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeResetAssembly(JNIEnv* env, jclass /*clazz*/, jlong handle) {
+    auto* renderer = FromHandle(handle);
+    if (!renderer) {
+        return;
+    }
+    renderer->ResetAssembly();
+}
+
 JNIEXPORT jobject JNICALL
 Java_com_example_cylinderworks_engine_NativeBridge_nativeGetControls(JNIEnv* env, jclass /*clazz*/, jlong handle) {
     auto* renderer = FromHandle(handle);
@@ -327,6 +377,9 @@ Java_com_example_cylinderworks_engine_NativeBridge_nativeGetControls(JNIEnv* env
     int mask = 0;
     float angleDeg = 0.0f;
     renderer->FillControls(&rpm, &paused, &mask, &angleDeg);
+    float offsetX = 0.0f;
+    float offsetZ = 0.0f;
+    renderer->FillAssembly(&offsetX, &offsetZ);
 
     jclass hashMapClass = env->FindClass("java/util/HashMap");
     if (!hashMapClass) {
@@ -387,6 +440,8 @@ Java_com_example_cylinderworks_engine_NativeBridge_nativeGetControls(JNIEnv* env
     putBool("paused", paused ? JNI_TRUE : JNI_FALSE);
     putInt("visibleMask", mask);
     putDouble("angleDeg", angleDeg);
+    putDouble("offsetX", offsetX);
+    putDouble("offsetZ", offsetZ);
 
     env->DeleteLocalRef(hashMapClass);
     env->DeleteLocalRef(doubleClass);
@@ -538,6 +593,31 @@ void engine_renderer_set_resolution_scale(int64_t handle, float scale) {
         return;
     }
     renderer->SetResolutionScale(scale);
+}
+
+// Ground-plane movement of the whole assembly, over the C ABI (Linux host too).
+void engine_renderer_move_assembly(int64_t handle, float dx, float dy) {
+    auto* renderer = FromPointer(handle);
+    if (!renderer) {
+        return;
+    }
+    renderer->MoveAssembly(dx, dy);
+}
+
+void engine_renderer_reset_assembly(int64_t handle) {
+    auto* renderer = FromPointer(handle);
+    if (!renderer) {
+        return;
+    }
+    renderer->ResetAssembly();
+}
+
+void engine_renderer_set_plane_offset(int64_t handle, float x, float z) {
+    auto* renderer = FromPointer(handle);
+    if (!renderer) {
+        return;
+    }
+    renderer->SetPlaneOffset(x, z);
 }
 
 }  // extern "C"

@@ -50,30 +50,30 @@ class DiagnosticsSnapshot {
   final bool? eglReady;
 
   String get renderingLabel {
-  final String gpu = (gpuRenderer?.isNotEmpty ?? false) ? gpuRenderer! : 'Unknown GPU';
-  final String? cpu = (socModel?.isNotEmpty ?? false)
-    ? socModel
-    : (cpuHardware?.isNotEmpty ?? false)
-      ? cpuHardware
-      : deviceModel;
-  if (cpu == null || cpu.isEmpty) {
-    return gpu;
+    final String gpu = (gpuRenderer?.isNotEmpty ?? false) ? gpuRenderer! : 'Unknown GPU';
+    final String? cpu = (socModel?.isNotEmpty ?? false)
+        ? socModel
+        : (cpuHardware?.isNotEmpty ?? false)
+            ? cpuHardware
+            : deviceModel;
+    if (cpu == null || cpu.isEmpty) {
+      return gpu;
     }
-  return '$gpu · $cpu';
+    return '$gpu · $cpu';
   }
 
   String get fpsLabel {
     if (fps == null || fps!.isNaN) {
       return '-- fps';
     }
-    return '${fps!.toStringAsFixed(1)} fps';
+    return '${fps!.toStringAsFixed(0)} fps';
   }
 
   String get frameTimeLabel {
     if (frameTimeMs == null || frameTimeMs!.isNaN) {
-      return '-- ms/frame';
+      return '-- ms';
     }
-    return '${frameTimeMs!.toStringAsFixed(2)} ms/frame';
+    return '${frameTimeMs!.toStringAsFixed(1)} ms';
   }
 
   String? get frameCountLabel => frameCount?.toString();
@@ -105,26 +105,9 @@ class DiagnosticsSnapshot {
       return DiagnosticsSnapshot();
     }
 
-    T? _cast<T>(Object? value) {
-      if (value is T) {
-        return value;
-      }
-      return null;
-    }
-
-    double? _asDouble(Object? value) {
-      if (value is num) {
-        return value.toDouble();
-      }
-      return null;
-    }
-
-    int? _asInt(Object? value) {
-      if (value is num) {
-        return value.toInt();
-      }
-      return null;
-    }
+    T? _cast<T>(Object? value) => value is T ? value : null;
+    double? _asDouble(Object? value) => value is num ? value.toDouble() : null;
+    int? _asInt(Object? value) => value is num ? value.toInt() : null;
 
     return DiagnosticsSnapshot(
       fps: _asDouble(map['fps']),
@@ -148,13 +131,22 @@ class DiagnosticsSnapshot {
   }
 }
 
+/// A small, quiet perf readout.
+///
+/// Closed (the default) it is a single chip with just the frame rate, pinned in
+/// the top-right corner — no card, no takeover of the viewport. Tapping it opens
+/// the full breakdown (render resolution, pipeline, GPU, frame counter); tapping
+/// again folds it back. It never opens by itself.
 class MonitoringOverlay extends StatefulWidget {
-  const MonitoringOverlay({super.key, required this.onClose, this.compact = false});
+  const MonitoringOverlay({super.key, required this.onClose, this.compact = false, this.expanded = false});
 
   final VoidCallback onClose;
 
-  /// Phone layout: a denser card that fits the available width.
+  /// Phone layout: keep it compact and let the parent control width.
   final bool compact;
+
+  /// Start in the expanded state (the parent remembers the choice).
+  final bool expanded;
 
   @override
   State<MonitoringOverlay> createState() => _MonitoringOverlayState();
@@ -164,10 +156,12 @@ class _MonitoringOverlayState extends State<MonitoringOverlay> {
   DiagnosticsSnapshot _snapshot = DiagnosticsSnapshot();
   Timer? _timer;
   bool _hasChannel = true;
+  late bool _expanded;
 
   @override
   void initState() {
     super.initState();
+    _expanded = widget.expanded;
     _pollDiagnostics();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => _pollDiagnostics());
   }
@@ -189,9 +183,7 @@ class _MonitoringOverlayState extends State<MonitoringOverlay> {
       });
     } on MissingPluginException {
       if (!mounted) return;
-      setState(() {
-        _hasChannel = false;
-      });
+      setState(() => _hasChannel = false);
     } catch (_) {
       // Leave previous snapshot untouched to avoid flickering.
     }
@@ -201,98 +193,108 @@ class _MonitoringOverlayState extends State<MonitoringOverlay> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final bool ffiEnabled = EngineRendererBindings.instance.isLoaded;
-
-    final surfaceLabel = _snapshot.surfaceWidth != null && _snapshot.surfaceHeight != null
-        ? '${_snapshot.surfaceWidth}×${_snapshot.surfaceHeight}'
-        : null;
-    final renderLabel = _snapshot.renderWidth != null &&
+    final String? renderLabel = _snapshot.renderWidth != null &&
             _snapshot.renderHeight != null &&
             _snapshot.renderScale != null
         ? '${_snapshot.renderWidth}×${_snapshot.renderHeight} '
             '(${(_snapshot.renderScale! * 100).toStringAsFixed(0)}%)'
         : null;
-    final vendorLabel = (_snapshot.gpuVendor?.isNotEmpty ?? false) ? _snapshot.gpuVendor : null;
-    final deviceParts = <String>[];
-    if (_snapshot.deviceManufacturer?.isNotEmpty ?? false) {
-      deviceParts.add(_snapshot.deviceManufacturer!);
-    }
-    if (_snapshot.deviceModel?.isNotEmpty ?? false) {
-      deviceParts.add(_snapshot.deviceModel!);
-    }
-    final deviceLabel = deviceParts.isNotEmpty ? deviceParts.join(' ') : null;
+    final String? surfaceLabel = _snapshot.surfaceWidth != null && _snapshot.surfaceHeight != null
+        ? '${_snapshot.surfaceWidth}×${_snapshot.surfaceHeight}'
+        : null;
 
-    return Card(
-      color: theme.colorScheme.surface.withOpacity(0.9),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      elevation: 6,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(minWidth: widget.compact ? 0 : 240, maxWidth: 330),
-        child: Padding(
-          padding: EdgeInsets.symmetric(
-              horizontal: widget.compact ? 12 : 16, vertical: widget.compact ? 8 : 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+    if (!_expanded) {
+      return _Pill(
+        label: _snapshot.fpsLabel,
+        color: theme.colorScheme.surface.withOpacity(0.55),
+        onTap: () => setState(() => _expanded = true),
+      );
+    }
+
+    return Container(
+      width: widget.compact ? null : 250,
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface.withOpacity(0.88),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.white12),
+      ),
+      padding: EdgeInsets.symmetric(
+          horizontal: widget.compact ? 12 : 14, vertical: widget.compact ? 8 : 10),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             children: [
-              Row(
-                children: [
-                  const Icon(Icons.speed, size: 18),
-                  const SizedBox(width: 8),
-                  const Expanded(
-                    child: Text(
-                      'Realtime Monitor',
-                      style: TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(),
-                    icon: const Icon(Icons.close, size: 16),
-                    onPressed: widget.onClose,
-                  ),
-                ],
+              Text(_snapshot.fpsLabel,
+                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+              const SizedBox(width: 8),
+              Text(_snapshot.frameTimeLabel,
+                  style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurface.withOpacity(0.6))),
+              const Spacer(),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(),
+                icon: const Icon(Icons.expand_less, size: 18),
+                tooltip: 'Fold diagnostics',
+                onPressed: () => setState(() => _expanded = false),
               ),
-              const SizedBox(height: 8),
-              _InfoLine(label: 'Rendering', value: _snapshot.renderingLabel),
-              if (!widget.compact && _snapshot.gpuVersion != null && _snapshot.gpuVersion!.isNotEmpty)
-                _InfoLine(label: 'GL', value: _snapshot.gpuVersion!),
-              if (!widget.compact && vendorLabel != null)
-                _InfoLine(label: 'Vendor', value: vendorLabel),
-              if (!widget.compact && deviceLabel != null)
-                _InfoLine(label: 'Device', value: deviceLabel),
-              if (_hasChannel)
-                _InfoLine(
-                  label: 'Pipeline',
-                  value: _snapshot.eglReady == true ? 'EGL · active' : 'EGL · standby',
-                )
-              else
-                const _InfoLine(label: 'Pipeline', value: 'Channel unavailable'),
-              if (!widget.compact)
-                _InfoLine(
-                  label: 'FFI/Ffigen',
-                  value: ffiEnabled ? 'enabled' : 'disabled',
-                ),
-              SizedBox(height: widget.compact ? 4 : 8),
-              Row(
-                children: [
-                  Expanded(child: _MetricTile(title: 'FPS', value: _snapshot.fpsLabel)),
-                  const SizedBox(width: 8),
-                  Expanded(child: _MetricTile(title: 'Frame', value: _snapshot.frameTimeLabel)),
-                ],
+              const SizedBox(width: 4),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(),
+                icon: const Icon(Icons.close, size: 16),
+                tooltip: 'Hide diagnostics',
+                onPressed: widget.onClose,
               ),
-              if (surfaceLabel != null) ...[
-                const SizedBox(height: 8),
-                _InfoLine(label: 'Viewport', value: surfaceLabel),
-              ],
-              if (renderLabel != null) ...[
-                const SizedBox(height: 8),
-                _InfoLine(label: 'Render', value: renderLabel),
-              ],
-              if (!widget.compact && _snapshot.frameCountLabel != null) ...[
-                const SizedBox(height: 8),
-                _InfoLine(label: 'Frames', value: _snapshot.frameCountLabel!),
-              ],
+            ],
+          ),
+          const SizedBox(height: 6),
+          _InfoLine(label: 'Render', value: renderLabel ?? '--'),
+          if (surfaceLabel != null) _InfoLine(label: 'Viewport', value: surfaceLabel),
+          _InfoLine(label: 'Pipeline', value: _hasChannel ? (_snapshot.eglReady == true ? 'EGL · active' : 'EGL · standby') : 'unavailable'),
+          if (!widget.compact) ...[
+            _InfoLine(label: 'Rendering', value: _snapshot.renderingLabel),
+            _InfoLine(label: 'FFI', value: ffiEnabled ? 'enabled' : 'disabled'),
+            if (_snapshot.frameCountLabel != null) _InfoLine(label: 'Frames', value: _snapshot.frameCountLabel!),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// The collapsed readout: one line, one number, no chrome.
+class _Pill extends StatelessWidget {
+  const _Pill({required this.label, required this.color, required this.onTap});
+
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(20),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: color,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: Colors.white12),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.speed, size: 14, color: Colors.white70),
+              const SizedBox(width: 5),
+              Text(label,
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white)),
             ],
           ),
         ),
@@ -309,60 +311,20 @@ class _InfoLine extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final baseStyle = Theme.of(context).textTheme.bodySmall;
-    final labelColor = baseStyle?.color?.withOpacity(0.8);
-    final labelStyle = baseStyle?.copyWith(
-      fontWeight: FontWeight.w600,
-      color: labelColor,
-    );
+    final baseStyle = Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 11);
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
+      padding: const EdgeInsets.symmetric(vertical: 1.5),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('$label:', style: labelStyle),
-          const SizedBox(width: 6),
+          SizedBox(
+            width: 60,
+            child: Text(label,
+                style: baseStyle?.copyWith(
+                    fontWeight: FontWeight.w600, color: Colors.white.withOpacity(0.65))),
+          ),
           Expanded(
-            child: Text(
-              value,
-              style: baseStyle,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _MetricTile extends StatelessWidget {
-  const _MetricTile({required this.title, required this.value});
-
-  final String title;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.primary.withOpacity(0.08),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            title,
-            style: theme.textTheme.labelSmall?.copyWith(fontSize: 11, color: theme.colorScheme.primary.withOpacity(0.7)),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            value,
-            style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+            child: Text(value, style: baseStyle, maxLines: 2, overflow: TextOverflow.ellipsis),
           ),
         ],
       ),

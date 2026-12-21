@@ -314,6 +314,50 @@ bool EngineRenderer::LoadConnectingRod(const void* data, size_t size) {
     return result;
 }
 
+bool EngineRenderer::LoadStaticAssembly(const void* data, size_t size) {
+    std::scoped_lock lock(mutex_);
+    if (!egl_.IsValid() || !egl_.MakeCurrent()) {
+        return false;
+    }
+    bool result = scene_.Core().LoadStaticAssembly(data, size);
+    egl_.DetachCurrent();
+    eglReleaseThread();
+    return result;
+}
+
+bool EngineRenderer::LoadWristPin(const void* data, size_t size) {
+    std::scoped_lock lock(mutex_);
+    if (!egl_.IsValid() || !egl_.MakeCurrent()) {
+        return false;
+    }
+    bool result = scene_.Core().LoadWristPin(data, size);
+    egl_.DetachCurrent();
+    eglReleaseThread();
+    return result;
+}
+
+bool EngineRenderer::LoadDrivingGear(const void* data, size_t size) {
+    std::scoped_lock lock(mutex_);
+    if (!egl_.IsValid() || !egl_.MakeCurrent()) {
+        return false;
+    }
+    bool result = scene_.Core().LoadDrivingGear(data, size);
+    egl_.DetachCurrent();
+    eglReleaseThread();
+    return result;
+}
+
+bool EngineRenderer::LoadCamTrain(const void* data, size_t size) {
+    std::scoped_lock lock(mutex_);
+    if (!egl_.IsValid() || !egl_.MakeCurrent()) {
+        return false;
+    }
+    bool result = scene_.Core().LoadCamTrain(data, size);
+    egl_.DetachCurrent();
+    eglReleaseThread();
+    return result;
+}
+
 void EngineRenderer::SetRpm(float rpm) {
     std::scoped_lock lock(mutex_);
     scene_.Core().SetRpm(rpm);
@@ -332,6 +376,27 @@ void EngineRenderer::SetPartVisible(int part, bool visible) {
 void EngineRenderer::SetAngleDegrees(float degrees) {
     std::scoped_lock lock(mutex_);
     scene_.Core().SetAngleDegrees(degrees);
+}
+
+void EngineRenderer::MoveAssembly(float dx, float dy) {
+    std::scoped_lock lock(mutex_);
+    scene_.MoveAssemblyByScreenDelta(dx, dy);
+}
+
+void EngineRenderer::ResetAssembly() {
+    std::scoped_lock lock(mutex_);
+    scene_.Core().SetPlaneOffset(0.0f, 0.0f);
+}
+
+void EngineRenderer::SetPlaneOffset(float x, float z) {
+    std::scoped_lock lock(mutex_);
+    scene_.Core().SetPlaneOffset(x, z);
+}
+
+void EngineRenderer::FillAssembly(float* offsetX, float* offsetZ) const {
+    std::scoped_lock lock(mutex_);
+    if (offsetX) *offsetX = scene_.Core().PlaneOffsetX();
+    if (offsetZ) *offsetZ = scene_.Core().PlaneOffsetZ();
 }
 
 void EngineRenderer::FillControls(float* rpm, bool* paused, int* visibleMask, float* angleDeg) const {

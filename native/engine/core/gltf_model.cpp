@@ -3,6 +3,8 @@
 #include "engine/core/gltf_model.h"
 #include "engine/core/log.h"
 
+#include <algorithm>
+
 namespace engine {
 
 namespace {
@@ -136,6 +138,25 @@ bool GltfModel::Load(const void* data, size_t size) {
                 glEnableVertexAttribArray(0);
                 glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
                 glMesh.vbos.push_back(vbo);
+
+                // Accumulate the model bounds so the camera can frame whatever
+                // parts happen to be loaded (the assembly is much taller than
+                // the crankshaft alone).
+                for (size_t k = 0; k + 2 < posData.size(); k += 3) {
+                    const float x = posData[k], y = posData[k + 1], z = posData[k + 2];
+                    if (!hasBounds_) {
+                        boundsMin_ = Vec3{x, y, z};
+                        boundsMax_ = Vec3{x, y, z};
+                        hasBounds_ = true;
+                    } else {
+                        boundsMin_.x = std::min(boundsMin_.x, x);
+                        boundsMin_.y = std::min(boundsMin_.y, y);
+                        boundsMin_.z = std::min(boundsMin_.z, z);
+                        boundsMax_.x = std::max(boundsMax_.x, x);
+                        boundsMax_.y = std::max(boundsMax_.y, y);
+                        boundsMax_.z = std::max(boundsMax_.z, z);
+                    }
+                }
             }
 
             // Normals

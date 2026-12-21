@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
+import '../ui/interaction_mode.dart';
+
 /// True where the native engine renderer can present a viewport.
 bool get engineViewportSupported => Platform.isAndroid || Platform.isLinux;
 
@@ -169,7 +171,11 @@ class _EngineRendererViewState extends State<EngineRendererView> {
             _lastDrag = e.localPosition;
             _lastFocal = e.localPosition;
             if (e.buttons != 0) {
-              _send('orbit', {'dx': -d.dx, 'dy': -d.dy});
+              if (assemblyMoveMode.value) {
+                _send('moveAssembly', {'dx': d.dx, 'dy': d.dy});
+              } else {
+                _send('orbit', {'dx': -d.dx, 'dy': -d.dy});
+              }
             }
           },
           onPointerUp: (_) => _dragging = false,

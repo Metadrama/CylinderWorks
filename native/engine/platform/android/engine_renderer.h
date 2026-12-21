@@ -40,13 +40,21 @@ public:
     bool LoadCrankshaft(const void* data, size_t size);
     bool LoadPiston(const void* data, size_t size);
     bool LoadConnectingRod(const void* data, size_t size);
+    bool LoadStaticAssembly(const void* data, size_t size);
+    bool LoadWristPin(const void* data, size_t size);
+    bool LoadDrivingGear(const void* data, size_t size);
+    bool LoadCamTrain(const void* data, size_t size);
 
     // Interactive controls forwarded to EngineCore.
     void SetRpm(float rpm);
     void SetPaused(bool paused);
     void SetPartVisible(int part, bool visible);
     void SetAngleDegrees(float degrees);
+    void MoveAssembly(float dx, float dy);  // drag on the ground plane
+    void ResetAssembly();
+    void SetPlaneOffset(float x, float z);
     void FillControls(float* rpm, bool* paused, int* visibleMask, float* angleDeg) const;
+    void FillAssembly(float* offsetX, float* offsetZ) const;
 
     // Adaptive resolution: locked pins the scale; unlocked follows the pixel
     // budget and the frame-time governor.

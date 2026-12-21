@@ -30,6 +30,7 @@ class EngineRendererView(private val context: Context) : PlatformView, SurfaceHo
     private var interactionMode = InteractionMode.NONE
     private var lastSingleTouch = PointF()
     private var panAnchor = PointF()
+    private var moveMode = false
 
     private var rendererHandle: Long = 0
 
@@ -47,6 +48,13 @@ class EngineRendererView(private val context: Context) : PlatformView, SurfaceHo
 
         override fun setResolutionScale(scale: Float) =
             this@EngineRendererView.setResolutionScale(scale)
+
+        override fun moveAssembly(dx: Float, dy: Float) =
+            this@EngineRendererView.moveAssembly(dx, dy)
+
+        override fun resetAssembly() = this@EngineRendererView.resetAssembly()
+
+        override fun setMoveMode(on: Boolean) = this@EngineRendererView.setMoveMode(on)
 
         override fun orbit(dx: Float, dy: Float) {
             if (rendererHandle != 0L) NativeBridge.nativeOrbit(rendererHandle, dx, dy)
@@ -127,7 +135,11 @@ class EngineRendererView(private val context: Context) : PlatformView, SurfaceHo
         val assets = mapOf(
             "piston.glb" to NativeBridge::nativeLoadPiston,
             "crankshaft.glb" to NativeBridge::nativeLoadCrankshaft,
-            "connecting_rod.glb" to NativeBridge::nativeLoadConnectingRod
+            "connecting_rod.glb" to NativeBridge::nativeLoadConnectingRod,
+            "asm_static.glb" to NativeBridge::nativeLoadStaticAssembly,
+            "asm_wrist_pin.glb" to NativeBridge::nativeLoadWristPin,
+            "asm_driving_gear.glb" to NativeBridge::nativeLoadDrivingGear,
+            "asm_cam_train.glb" to NativeBridge::nativeLoadCamTrain
         )
 
         assets.forEach { (name, loader) ->
@@ -148,6 +160,8 @@ class EngineRendererView(private val context: Context) : PlatformView, SurfaceHo
                 Log.e(TAG, "Asset load exception for $name", e)
             }
         }
+        // Frame the whole assembly now that every part is in the scene.
+        NativeBridge.nativeResetCamera(rendererHandle)
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
@@ -194,6 +208,18 @@ class EngineRendererView(private val context: Context) : PlatformView, SurfaceHo
         if (rendererHandle != 0L) NativeBridge.nativeSetResolutionScale(rendererHandle, scale)
     }
 
+    fun moveAssembly(dx: Float, dy: Float) {
+        if (rendererHandle != 0L) NativeBridge.nativeMoveAssembly(rendererHandle, dx, dy)
+    }
+
+    fun resetAssembly() {
+        if (rendererHandle != 0L) NativeBridge.nativeResetAssembly(rendererHandle)
+    }
+
+    fun setMoveMode(on: Boolean) {
+        moveMode = on
+    }
+
     fun controls(): Map<String, Any?> {
         if (rendererHandle == 0L) return emptyMap()
         return NativeBridge.nativeGetControls(rendererHandle)?.toMutableMap() ?: emptyMap()
@@ -222,7 +248,12 @@ class EngineRendererView(private val context: Context) : PlatformView, SurfaceHo
                     InteractionMode.ORBIT -> {
                         val dx = event.x - lastSingleTouch.x
                         val dy = event.y - lastSingleTouch.y
-                        NativeBridge.nativeOrbit(rendererHandle, -dx, -dy)
+                        if (moveMode) {
+                            // Drag the whole assembly across the ground plane.
+                            NativeBridge.nativeMoveAssembly(rendererHandle, dx, dy)
+                        } else {
+                            NativeBridge.nativeOrbit(rendererHandle, -dx, -dy)
+                        }
                         lastSingleTouch.set(event.x, event.y)
                     }
                     InteractionMode.PAN -> {

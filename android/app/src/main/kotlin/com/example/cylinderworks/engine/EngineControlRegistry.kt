@@ -20,6 +20,11 @@ object EngineControlRegistry {
         fun setResolutionScaleLocked(locked: Boolean)
         fun setResolutionScale(scale: Float)
 
+        // Ground-plane movement of the whole assembly.
+        fun moveAssembly(dx: Float, dy: Float)
+        fun resetAssembly()
+        fun setMoveMode(on: Boolean)
+
         // Camera
         fun orbit(dx: Float, dy: Float)
         fun pan(dx: Float, dy: Float)

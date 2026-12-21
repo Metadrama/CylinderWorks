@@ -23,3 +23,7 @@ flutter:
     - assets/3d/piston.glb
     - assets/3d/crankshaft.glb
     - assets/3d/connecting_rod.glb
+    - assets/3d/asm_static.glb
+    - assets/3d/asm_wrist_pin.glb
+    - assets/3d/asm_driving_gear.glb
+    - assets/3d/asm_cam_train.glb

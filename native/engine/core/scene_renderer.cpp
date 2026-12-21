@@ -142,6 +142,36 @@ void SceneRenderer::Zoom(float deltaScale) {
 void SceneRenderer::ResetCamera() {
     camera_.Reset();
     camera_.SetViewport(renderWidth_, renderHeight_);
+    FrameModel();
+}
+
+void SceneRenderer::FrameModel() {
+    Vec3 mn, mx;
+    if (!engineCore_.RestBounds(&mn, &mx)) {
+        return;
+    }
+    const Vec3 center{(mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f, (mn.z + mx.z) * 0.5f};
+    const float dx = mx.x - mn.x, dy = mx.y - mn.y, dz = mx.z - mn.z;
+    const float radius = 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz);
+    camera_.SetViewport(renderWidth_, renderHeight_);
+    camera_.Frame(center, radius);
+}
+
+void SceneRenderer::MoveAssemblyByScreenDelta(float dx, float dy) {
+    // Screen-space drag (pixels, y down) -> a point on the ground plane.
+    // The camera's right vector is the X axis of its basis; the ground
+    // forward vector is right x up. Scale by the camera distance so the
+    // assembly tracks the cursor at roughly one pixel per pixel.
+    const float yaw = camera_.Yaw();
+    const float sinYaw = std::sin(yaw);
+    const float cosYaw = std::cos(yaw);
+    // world right = (cos yaw, 0, -sin yaw); world "toward camera" on ground =
+    // (sin yaw, 0, cos yaw). Dragging down (dy > 0) pushes the object away.
+    const float stride = 0.004f * camera_.Distance();
+    const float moveX = (dx * cosYaw - dy * sinYaw) * stride;
+    const float moveZ = (-dx * sinYaw - dy * cosYaw) * stride;
+    engineCore_.SetPlaneOffset(engineCore_.PlaneOffsetX() + moveX,
+                               engineCore_.PlaneOffsetZ() + moveZ);
 }
 
 void SceneRenderer::Render(float deltaSeconds) {

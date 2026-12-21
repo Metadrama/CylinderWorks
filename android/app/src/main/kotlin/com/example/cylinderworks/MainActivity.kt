@@ -63,6 +63,21 @@ class MainActivity : FlutterActivity() {
 						controller.setAngleDegrees(degrees)
 						result.success(controller.controls())
 					}
+					"moveAssembly" -> {
+						controller.moveAssembly(
+							(call.argument<Number>("dx") ?: 0).toFloat(),
+							(call.argument<Number>("dy") ?: 0).toFloat()
+						)
+						result.success(controller.controls())
+					}
+					"resetAssembly" -> {
+						controller.resetAssembly()
+						result.success(controller.controls())
+					}
+					"setMoveMode" -> {
+						controller.setMoveMode(call.argument<Boolean>("on") ?: false)
+						result.success(controller.controls())
+					}
 					"orbit" -> {
 						controller.orbit(
 							(call.argument<Number>("dx") ?: 0).toFloat(),

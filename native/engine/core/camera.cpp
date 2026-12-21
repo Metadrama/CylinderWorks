@@ -61,6 +61,18 @@ void OrbitCamera::SetViewport(int width, int height) {
     viewportHeight_ = std::max(1, height);
 }
 
+void OrbitCamera::Frame(const Vec3& target, float radius) {
+    target_ = target;
+    const float vHalf = Radians(50.0f) * 0.5f;
+    const float aspect = static_cast<float>(viewportWidth_) / static_cast<float>(viewportHeight_);
+    const float hHalf = std::atan(std::tan(vHalf) * aspect);
+    const float halfFov = std::min(vHalf, hHalf);
+    const float r = std::max(radius, 0.001f);
+    // A small margin so the silhouette never touches the edge of the view.
+    distance_ = (r / std::sin(halfFov)) * 1.08f;
+    ClampDistance();
+}
+
 Mat4 OrbitCamera::ViewMatrix() const {
     const Vec3 eye = EyePosition();
     const Vec3 up{0.0f, 1.0f, 0.0f};

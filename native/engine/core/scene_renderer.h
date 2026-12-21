@@ -53,6 +53,15 @@ public:
     void Zoom(float deltaScale);
     void ResetCamera();
 
+    // Pull the camera back to fit whatever parts are loaded (call after the
+    // asset loaders finish). Keeps the current orbit angles.
+    void FrameModel();
+
+    // Drag the whole assembly across the ground plane (X/Z). The screen-space
+    // delta is mapped through the camera's yaw so the assembly follows the
+    // cursor whatever way the view has been orbited.
+    void MoveAssemblyByScreenDelta(float dx, float dy);
+
     EngineCore& Core() { return engineCore_; }
     const EngineCore& Core() const { return engineCore_; }
     OrbitCamera& Camera() { return camera_; }
