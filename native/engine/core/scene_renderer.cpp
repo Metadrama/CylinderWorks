@@ -47,17 +47,17 @@ void main() {
     float minor = max(gridLine(vWorldPos.x, uMinorStep), gridLine(vWorldPos.z, uMinorStep));
     float major = max(gridLine(vWorldPos.x, uMajorStep), gridLine(vWorldPos.z, uMajorStep));
 
-    vec3 baseColor = vec3(0.08, 0.10, 0.14);
-    vec3 minorColor = vec3(0.25, 0.30, 0.45);
-    vec3 majorColor = vec3(0.60, 0.70, 0.95);
+    vec3 minorColor = vec3(0.35, 0.40, 0.55);
+    vec3 majorColor = vec3(0.70, 0.80, 1.0);
 
-    vec3 color = mix(baseColor, minorColor, minor * 0.8);
-    color = mix(color, majorColor, major);
+    float alpha = mix(0.0, 0.25, minor);
+    alpha = mix(alpha, 0.6, major);
 
-    float fade = clamp(1.2 - length(vLocalPos.xz), 0.0, 1.0);
-    color *= (fade * 0.8 + 0.2);
+    float fade = clamp(1.5 - length(vLocalPos.xz), 0.0, 1.0);
+    alpha *= fade;
 
-    fragColor = vec4(color, 1.0);
+    if (alpha < 0.001) discard;
+    fragColor = vec4(mix(minorColor, majorColor, major), alpha);
 }
 )";
 
@@ -202,6 +202,10 @@ void SceneRenderer::Render(float deltaSeconds) {
 
     if (gridShaderReady_) {
         glUseProgram(gridShader_.Id());
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE);  // Grid doesn't block depth
+
         glUniformMatrix4fv(uViewProj_, 1, GL_FALSE, viewProj.Ptr());
         glUniformMatrix4fv(uModel_, 1, GL_FALSE, model.Ptr());
         const Vec3 eye = camera_.EyePosition();
@@ -210,6 +214,9 @@ void SceneRenderer::Render(float deltaSeconds) {
         glUniform1f(uMajorStep_, kMajorStep);
         glUniform1f(uMinorStep_, kMinorStep);
         gridPlane_.Draw();
+
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
     }
 
     engineCore_.Update(deltaSeconds);

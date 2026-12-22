@@ -5,8 +5,8 @@
 namespace engine {
 
 namespace {
-constexpr float kPitchMin = -1.3962634f;  // -80 degrees
-constexpr float kPitchMax = 1.3962634f;   // 80 degrees
+constexpr float kPitchMin = -1.55f;  // -88.8 degrees
+constexpr float kPitchMax = 1.55f;   // 88.8 degrees
 // A full-screen swipe (~1000px) should turn the view about half a revolution,
 // so the drag feels connected to the object rather than sluggish.
 constexpr float kOrbitSensitivity = 0.0055f;
