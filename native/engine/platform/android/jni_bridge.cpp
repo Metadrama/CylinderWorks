@@ -149,9 +149,7 @@ Java_com_example_cylinderworks_engine_NativeBridge_nativeDestroyRenderer(JNIEnv*
     if (!renderer) {
         return;
     }
-    renderer->Stop();
-    renderer->ClearSurface();
-    delete renderer;
+    delete renderer;  // The destructor joins the worker before releasing the surface.
 }
 
 JNIEXPORT jboolean JNICALL
@@ -247,59 +245,21 @@ Java_com_example_cylinderworks_engine_NativeBridge_nativeSetPreferredFps(JNIEnv*
 }
 
 JNIEXPORT jboolean JNICALL
-Java_com_example_cylinderworks_engine_NativeBridge_nativeLoadCrankshaft(JNIEnv* env, jclass /*clazz*/, jlong handle, jobject buffer, jint size) {
+Java_com_example_cylinderworks_engine_NativeBridge_nativeLoadStaticAssembly(JNIEnv* env, jobject, jlong handle, jobject buffer, jint size) {
     auto* renderer = FromHandle(handle);
-    if (!renderer) return JNI_FALSE;
-    void* data = env->GetDirectBufferAddress(buffer);
-    return renderer->LoadCrankshaft(data, size) ? JNI_TRUE : JNI_FALSE;
+    if (!renderer || !buffer || size <= 0 || env->GetDirectBufferCapacity(buffer) < size) return JNI_FALSE;
+    const void* data = env->GetDirectBufferAddress(buffer);
+    return data && renderer->LoadStaticAssembly(data, size) ? JNI_TRUE : JNI_FALSE;
 }
 
-JNIEXPORT jboolean JNICALL
-Java_com_example_cylinderworks_engine_NativeBridge_nativeLoadPiston(JNIEnv* env, jclass /*clazz*/, jlong handle, jobject buffer, jint size) {
-    auto* renderer = FromHandle(handle);
-    if (!renderer) return JNI_FALSE;
-    void* data = env->GetDirectBufferAddress(buffer);
-    return renderer->LoadPiston(data, size) ? JNI_TRUE : JNI_FALSE;
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetTimeScale(JNIEnv*, jobject, jlong handle, jfloat scale) {
+    if (auto* renderer = FromHandle(handle)) renderer->SetTimeScale(scale);
 }
 
-JNIEXPORT jboolean JNICALL
-Java_com_example_cylinderworks_engine_NativeBridge_nativeLoadConnectingRod(JNIEnv* env, jclass /*clazz*/, jlong handle, jobject buffer, jint size) {
-    auto* renderer = FromHandle(handle);
-    if (!renderer) return JNI_FALSE;
-    void* data = env->GetDirectBufferAddress(buffer);
-    return renderer->LoadConnectingRod(data, size) ? JNI_TRUE : JNI_FALSE;
-}
-
-JNIEXPORT jboolean JNICALL
-Java_com_example_cylinderworks_engine_NativeBridge_nativeLoadStaticAssembly(JNIEnv* env, jclass /*clazz*/, jlong handle, jobject buffer, jint size) {
-    auto* renderer = FromHandle(handle);
-    if (!renderer) return JNI_FALSE;
-    void* data = env->GetDirectBufferAddress(buffer);
-    return renderer->LoadStaticAssembly(data, size) ? JNI_TRUE : JNI_FALSE;
-}
-
-JNIEXPORT jboolean JNICALL
-Java_com_example_cylinderworks_engine_NativeBridge_nativeLoadWristPin(JNIEnv* env, jclass /*clazz*/, jlong handle, jobject buffer, jint size) {
-    auto* renderer = FromHandle(handle);
-    if (!renderer) return JNI_FALSE;
-    void* data = env->GetDirectBufferAddress(buffer);
-    return renderer->LoadWristPin(data, size) ? JNI_TRUE : JNI_FALSE;
-}
-
-JNIEXPORT jboolean JNICALL
-Java_com_example_cylinderworks_engine_NativeBridge_nativeLoadDrivingGear(JNIEnv* env, jclass /*clazz*/, jlong handle, jobject buffer, jint size) {
-    auto* renderer = FromHandle(handle);
-    if (!renderer) return JNI_FALSE;
-    void* data = env->GetDirectBufferAddress(buffer);
-    return renderer->LoadDrivingGear(data, size) ? JNI_TRUE : JNI_FALSE;
-}
-
-JNIEXPORT jboolean JNICALL
-Java_com_example_cylinderworks_engine_NativeBridge_nativeLoadCamTrain(JNIEnv* env, jclass /*clazz*/, jlong handle, jobject buffer, jint size) {
-    auto* renderer = FromHandle(handle);
-    if (!renderer) return JNI_FALSE;
-    void* data = env->GetDirectBufferAddress(buffer);
-    return renderer->LoadCamTrain(data, size) ? JNI_TRUE : JNI_FALSE;
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetCameraPreset(JNIEnv*, jobject, jlong handle, jint preset) {
+    if (auto* renderer = FromHandle(handle)) renderer->SetCameraPreset(preset);
 }
 
 JNIEXPORT void JNICALL
@@ -312,12 +272,28 @@ Java_com_example_cylinderworks_engine_NativeBridge_nativeClearSurface(JNIEnv* en
 }
 
 JNIEXPORT void JNICALL
-Java_com_example_cylinderworks_engine_NativeBridge_nativeSetRpm(JNIEnv* env, jclass /*clazz*/, jlong handle, jfloat rpm) {
-    auto* renderer = FromHandle(handle);
-    if (!renderer) {
-        return;
-    }
-    renderer->SetRpm(rpm);
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetRpm(JNIEnv*, jobject, jlong handle, jfloat rpm, jboolean activeOnly) {
+    if (auto* renderer = FromHandle(handle)) renderer->SetRpm(rpm, activeOnly == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetFault(JNIEnv*, jobject, jlong handle, jint fault) {
+    if (auto* renderer = FromHandle(handle)) renderer->SetFault(fault);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeResetCold(JNIEnv*, jobject, jlong handle) {
+    if (auto* renderer = FromHandle(handle)) renderer->ResetCold();
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetResolutionScaleLocked(JNIEnv*, jobject, jlong handle, jboolean locked) {
+    if (auto* renderer = FromHandle(handle)) renderer->SetResolutionScaleLocked(locked == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetResolutionScale(JNIEnv*, jobject, jlong handle, jfloat scale) {
+    if (auto* renderer = FromHandle(handle)) renderer->SetResolutionScale(scale);
 }
 
 JNIEXPORT void JNICALL
@@ -372,16 +348,8 @@ Java_com_example_cylinderworks_engine_NativeBridge_nativeGetControls(JNIEnv* env
         return nullptr;
     }
 
-    float rpm = 0.0f;
-    bool paused = false;
-    int mask = 0;
-    float angleDeg = 0.0f;
-    float actualRpm = 0.0f;
-    int state = 0;
-    renderer->FillControls(&rpm, &paused, &mask, &angleDeg, &actualRpm, &state);
-    float offsetX = 0.0f;
-    float offsetZ = 0.0f;
-    renderer->FillAssembly(&offsetX, &offsetZ);
+    const auto controls = renderer->Controls();
+    const auto& telemetry = controls.telemetry;
 
     jclass hashMapClass = env->FindClass("java/util/HashMap");
     if (!hashMapClass) {
@@ -438,14 +406,46 @@ Java_com_example_cylinderworks_engine_NativeBridge_nativeGetControls(JNIEnv* env
         env->DeleteLocalRef(jValue);
     };
 
-    putDouble("rpm", rpm);
-    putBool("paused", paused ? JNI_TRUE : JNI_FALSE);
-    putInt("visibleMask", mask);
-    putDouble("angleDeg", angleDeg);
-    putDouble("offsetX", offsetX);
-    putDouble("offsetZ", offsetZ);
-    putDouble("actualRpm", actualRpm);
-    putInt("state", state);
+    putDouble("timeScale", controls.timeScale);
+    putInt("cameraPreset", controls.cameraPreset);
+    putInt("quality", controls.quality);
+    putDouble("rpm", controls.rpm);
+    putBool("paused", controls.paused ? JNI_TRUE : JNI_FALSE);
+    putBool("resolutionScaleLocked", controls.resolutionScaleLocked ? JNI_TRUE : JNI_FALSE);
+    putInt("visibleMask", controls.visibleMask);
+    putDouble("angleDeg", controls.angleDeg);
+    putDouble("offsetX", controls.offsetX);
+    putDouble("offsetZ", controls.offsetZ);
+    putDouble("actualRpm", controls.actualRpm);
+    putInt("state", controls.state);
+    putDouble("busVolts", telemetry.busVolts);
+    putDouble("currentAmps", telemetry.currentAmps);
+    putDouble("pressureBar", telemetry.pressureBar);
+    putDouble("temperatureK", telemetry.temperatureK);
+    putDouble("volumeCc", telemetry.volumeCc);
+    putDouble("intakeMm", telemetry.intakeMm);
+    putDouble("exhaustMm", telemetry.exhaustMm);
+    putBool("traceReady", telemetry.traceReady ? JNI_TRUE : JNI_FALSE);
+    if (telemetry.traceReady) {
+        const auto& trace = telemetry.pressureTrace;
+        const auto count = static_cast<jsize>(trace.size());
+        jdoubleArray values = env->NewDoubleArray(count);
+        if (!values) return nullptr;
+        env->SetDoubleArrayRegion(values, 0, count, trace.data());
+        if (env->ExceptionCheck()) return nullptr;
+        jstring key = env->NewStringUTF("pressureTrace");
+        if (!key) return nullptr;
+        env->CallObjectMethod(map, putMethod, key, values);
+        env->DeleteLocalRef(key);
+        env->DeleteLocalRef(values);
+        if (env->ExceptionCheck()) return nullptr;
+    }
+    putDouble("meanRpm", telemetry.meanRpm);
+    putDouble("peakBar", telemetry.peakBar);
+    putInt("fault", telemetry.fault);
+    putInt("fires", telemetry.fires);
+    putInt("misses", telemetry.misses);
+    putInt("reason", telemetry.reason);
 
     env->DeleteLocalRef(hashMapClass);
     env->DeleteLocalRef(doubleClass);
@@ -468,9 +468,7 @@ void engine_renderer_destroy(int64_t handle) {
     if (!renderer) {
         return;
     }
-    renderer->Stop();
-    renderer->ClearSurface();
-    delete renderer;
+    delete renderer;  // The destructor joins the worker before releasing the surface.
 }
 
 void engine_renderer_resize(int64_t handle, int width, int height) {
@@ -574,11 +572,11 @@ void engine_renderer_get_controls(int64_t handle, float* rpm, int* paused, int* 
     if (!renderer) {
         return;
     }
-    bool pausedBool = false;
-    renderer->FillControls(rpm, &pausedBool, visibleMask, angleDeg, nullptr, nullptr);
-    if (paused) {
-        *paused = pausedBool ? 1 : 0;
-    }
+    const auto controls = renderer->Controls();
+    if (rpm) *rpm = controls.rpm;
+    if (paused) *paused = controls.paused ? 1 : 0;
+    if (visibleMask) *visibleMask = controls.visibleMask;
+    if (angleDeg) *angleDeg = controls.angleDeg;
 }
 
 // Adaptive resolution, exposed over the C ABI so a non-Android host (the Linux

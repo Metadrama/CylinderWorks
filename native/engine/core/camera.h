@@ -15,9 +15,8 @@ public:
 
     void SetViewport(int width, int height);
 
-    // Aim the camera at `target` and pull back far enough that a sphere of
-    // `radius` around it fits in the viewport, whatever the aspect ratio.
-    void Frame(const Vec3& target, float radius);
+    // Width and height are measured in world units at the focal plane.
+    void Frame(Vec3 target, float width, float height, float yaw, float pitch);
 
     Mat4 ViewMatrix() const;
     Mat4 ProjectionMatrix() const;
@@ -39,9 +38,8 @@ private:
     int viewportWidth_{1};
     int viewportHeight_{1};
 
-    // The engine is ~1.7 units tall, so stop short of 1.2 to avoid clipping
-    // through the crank, and cap the far end so the model stays readable.
-    float minDistance_{1.2f};
+    static constexpr float kFov = 30.0f;
+    float minDistance_{.7f};
     float maxDistance_{20.0f};
 };
 

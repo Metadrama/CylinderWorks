@@ -29,7 +29,8 @@ public:
     // Frame budget used by the governor. 60 fps = 16.6 ms; leave headroom.
     static constexpr float kTargetFrameMs = 15.0f;
     static constexpr float kHighFrameMs = 21.0f;
-    static constexpr float kLowFrameMs = 9.0f;
+    // A vsync-paced 60 Hz device won't reach 9 ms even with ample GPU headroom.
+    static constexpr float kLowFrameMs = 17.6f;
     // Scale step per adjustment, and how many frames to wait between them so
     // one slow frame (a shader compile, an asset upload) cannot oscillate it.
     static constexpr float kScaleStep = 0.125f;

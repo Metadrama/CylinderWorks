@@ -22,7 +22,7 @@ class EngineRendererView(private val context: Context) : PlatformView, SurfaceHo
 
     companion object {
         private const val TAG = "EngineRendererView"
-        private const val ASSET_PREFIX = "flutter_assets/assets/3d/"
+        private const val CUTAWAY_ASSET = "flutter_assets/assets/3d/cutaway.glb"
     }
 
     private val surfaceView: SurfaceView
@@ -35,7 +35,21 @@ class EngineRendererView(private val context: Context) : PlatformView, SurfaceHo
     private var rendererHandle: Long = 0
 
     private val controlAdapter = object : EngineControlRegistry.Controller {
-        override fun setRpm(rpm: Float) = this@EngineRendererView.setRpm(rpm)
+        override fun setRpm(rpm: Float, activeOnly: Boolean) {
+            if (rendererHandle != 0L) NativeBridge.nativeSetRpm(rendererHandle, rpm, activeOnly)
+        }
+        override fun setFault(fault: Int) {
+            if (rendererHandle != 0L) NativeBridge.nativeSetFault(rendererHandle, fault)
+        }
+        override fun resetCold() {
+            if (rendererHandle != 0L) NativeBridge.nativeResetCold(rendererHandle)
+        }
+        override fun setTimeScale(scale: Float) {
+            if (rendererHandle != 0L) NativeBridge.nativeSetTimeScale(rendererHandle, scale)
+        }
+        override fun setCameraPreset(preset: Int) {
+            if (rendererHandle != 0L) NativeBridge.nativeSetCameraPreset(rendererHandle, preset)
+        }
         override fun setPaused(paused: Boolean) = this@EngineRendererView.setPaused(paused)
         override fun setPartVisible(part: Int, visible: Boolean) =
             this@EngineRendererView.setPartVisible(part, visible)
@@ -74,9 +88,9 @@ class EngineRendererView(private val context: Context) : PlatformView, SurfaceHo
     }
 
     init {
-    rendererHandle = NativeBridge.nativeCreateRenderer()
-    EngineDiagnosticsRegistry.register(this)
-    EngineControlRegistry.register(controlAdapter)
+        rendererHandle = NativeBridge.nativeCreateRenderer()
+        EngineDiagnosticsRegistry.register(this)
+        EngineControlRegistry.register(controlAdapter)
 
         surfaceView = object : SurfaceView(context) {
             override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -109,12 +123,12 @@ class EngineRendererView(private val context: Context) : PlatformView, SurfaceHo
 
     override fun dispose() {
         surfaceView.holder.removeCallback(this)
-        NativeBridge.nativeStop(rendererHandle)
-        NativeBridge.nativeClearSurface(rendererHandle)
         EngineDiagnosticsRegistry.unregister(this)
         EngineControlRegistry.unregister(controlAdapter)
-        NativeBridge.nativeDestroyRenderer(rendererHandle)
+        val handle = rendererHandle
         rendererHandle = 0
+        // Native destruction stops and joins the worker before releasing EGL.
+        NativeBridge.nativeDestroyRenderer(handle)
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
@@ -125,43 +139,23 @@ class EngineRendererView(private val context: Context) : PlatformView, SurfaceHo
             return
         }
 
-        loadAssets()
-
+        loadCutaway()
         NativeBridge.nativeSetPreferredFps(rendererHandle, 120)
         NativeBridge.nativeStart(rendererHandle)
     }
 
-    private fun loadAssets() {
-        val assets = mapOf(
-            "piston.glb" to NativeBridge::nativeLoadPiston,
-            "crankshaft.glb" to NativeBridge::nativeLoadCrankshaft,
-            "connecting_rod.glb" to NativeBridge::nativeLoadConnectingRod,
-            "asm_static.glb" to NativeBridge::nativeLoadStaticAssembly,
-            "asm_wrist_pin.glb" to NativeBridge::nativeLoadWristPin,
-            "asm_driving_gear.glb" to NativeBridge::nativeLoadDrivingGear,
-            "asm_cam_train.glb" to NativeBridge::nativeLoadCamTrain
-        )
-
-        assets.forEach { (name, loader) ->
-            try {
-                context.assets.open(ASSET_PREFIX + name).use { stream ->
-                    val bytes = stream.readBytes()
-                    val buffer = ByteBuffer.allocateDirect(bytes.size)
-                    buffer.put(bytes)
-                    buffer.rewind()
-                    val success = loader(rendererHandle, buffer, bytes.size)
-                    if (!success) {
-                        Log.e(TAG, "Failed to load engine asset: $name")
-                    } else {
-                        Log.i(TAG, "Loaded engine asset: $name (${bytes.size} bytes)")
-                    }
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Asset load exception for $name", e)
+    private fun loadCutaway() {
+        try {
+            val bytes = context.assets.open(CUTAWAY_ASSET).use { it.readBytes() }
+            val buffer = ByteBuffer.allocateDirect(bytes.size)
+            buffer.put(bytes)
+            buffer.rewind()
+            if (!NativeBridge.nativeLoadStaticAssembly(rendererHandle, buffer, bytes.size)) {
+                Log.e(TAG, "Failed to load $CUTAWAY_ASSET")
             }
+        } catch (e: Exception) {
+            Log.e(TAG, "Asset load exception for $CUTAWAY_ASSET", e)
         }
-        // Frame the whole assembly now that every part is in the scene.
-        NativeBridge.nativeResetCamera(rendererHandle)
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
@@ -182,18 +176,12 @@ class EngineRendererView(private val context: Context) : PlatformView, SurfaceHo
 
     // --- EngineControlRegistry.Controller ---------------------------------
 
-    fun setRpm(rpm: Float) {
-        if (rendererHandle != 0L) NativeBridge.nativeSetRpm(rendererHandle, rpm)
-    }
-
     fun setPaused(paused: Boolean) {
         if (rendererHandle != 0L) NativeBridge.nativeSetPaused(rendererHandle, paused)
     }
 
     fun setPartVisible(part: Int, visible: Boolean) {
         if (rendererHandle != 0L) NativeBridge.nativeSetPartVisible(rendererHandle, part, visible)
-        val mask = controls()["visibleMask"]
-        Log.i(TAG, "PART_VIS part=$part visible=$visible -> mask=$mask")
     }
 
     fun setAngleDegrees(degrees: Float) {

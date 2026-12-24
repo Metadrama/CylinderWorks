@@ -3,317 +3,502 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-const _kControlsChannel = MethodChannel('engine/controls');
+import 'engine_state.dart';
+import 'inspection.dart';
+import 'monitoring_overlay.dart';
+import 'pressure_trace.dart';
 
-/// Mirrors the native EngineCore control state.
-class EngineControlsState {
-  EngineControlsState({
-    this.rpm = 0.0,
-    this.actualRpm = 0.0,
-    this.state = 0,
-    this.paused = false,
-    this.visibleMask = 7,
-    this.angleDeg = 0.0,
+export 'engine_state.dart' show EngineControlsState;
+
+const _controls = MethodChannel('engine/controls');
+const _minIdle = 900.0;
+const _maxIdle = 3000.0;
+const _faults = ['Healthy', 'Weak battery', 'No spark', 'Rich / flooded'];
+const _parts = ['Crank', 'Rod', 'Piston', 'Housing', 'Valvetrain', 'Gears', 'Gas'];
+final _speeds = {1.0: '1×', .25: '0.25×', .1: '0.1×', .025: '0.025×'};
+
+enum _Page { run, view, inspect, trace }
+
+class EngineControlsPanel extends StatefulWidget {
+  const EngineControlsPanel({
+    super.key,
+    this.onStateChanged,
+    this.compact = false,
+    this.expanded = false,
+    this.onToggleSize,
   });
 
-  /// Governor setpoint (what the slider asks for).
-  final double rpm;
-  /// What the shaft is actually doing right now.
-  final double actualRpm;
-  /// 0 stopped, 1 cranking, 2 running.
-  final int state;
-  final bool paused;
-  final int visibleMask; // bit0 crank, bit1 rod, bit2 piston
-  final double angleDeg;
-
-  bool visible(int part) => (visibleMask & (1 << part)) != 0;
-  String get stateName => const ['Stopped', 'Cranking', 'Running'][state.clamp(0, 2)];
-
-  static EngineControlsState fromMap(Object? map) {
-    if (map is! Map) return EngineControlsState();
-    double asDouble(Object? v) => v is num ? v.toDouble() : 0.0;
-    int asInt(Object? v) => v is num ? v.toInt() : 0;
-    return EngineControlsState(
-      rpm: asDouble(map['rpm'] ?? 0.0),
-      actualRpm: asDouble(map['actualRpm'] ?? map['rpm'] ?? 0.0),
-      state: asInt(map['state'] ?? 0),
-      paused: map['paused'] == true,
-      visibleMask: asInt(map['visibleMask'] ?? 7),
-      angleDeg: asDouble(map['angleDeg']),
-    );
-  }
-}
-
-/// Interactive evaluation panel: part visibility, crank speed, pause, angle.
-class EngineControlsPanel extends StatefulWidget {
-  const EngineControlsPanel({super.key, this.onStateChanged, this.compact = false});
-
   final ValueChanged<EngineControlsState>? onStateChanged;
-
-  /// Compact mode is the phone layout: the panel spans the dock width instead
-  /// of a fixed 300 px card, and secondary help text is dropped.
-  final bool compact;
+  final bool compact, expanded;
+  final VoidCallback? onToggleSize;
 
   @override
   State<EngineControlsPanel> createState() => _EngineControlsPanelState();
 }
 
 class _EngineControlsPanelState extends State<EngineControlsPanel> {
-  EngineControlsState _state = EngineControlsState();
-  bool _draggingSpeed = false;
-  bool _draggingAngle = false;
-  bool _adaptiveResolution = true;
-  double _sliderRpm = 0.0;
-  double _sliderAngle = 0.0;
+  EngineControlsState _state = const EngineControlsState();
+  bool _connected = false;
+  _Page _page = _Page.run;
+  bool _diagnostics = false;
+  // Unlike the engine's setpoint, the next start target survives a cut/reset.
+  double _idle = 1200;
+  double? _dragIdle, _dragAngle;
+  final _scroll = ScrollController(keepScrollOffset: false);
   Timer? _poll;
+  Future<void> _tail = Future.value();
+  int _revision = 0;
+  bool _busy = false;
 
   @override
   void initState() {
     super.initState();
-    _poll = Timer.periodic(const Duration(milliseconds: 250), (_) => _refresh());
-    _refresh();
+    _send('getControls');
+    // Avoid sampling the same crank angle every cycle at 1,200 rpm (100 ms).
+    _poll = Timer.periodic(const Duration(milliseconds: 73), (_) {
+      if (!_busy) _send('getControls');
+    });
   }
 
   @override
   void dispose() {
     _poll?.cancel();
+    _scroll.dispose();
     super.dispose();
   }
 
-  Future<void> _refresh() async {
-    if (_draggingSpeed || _draggingAngle) return;
-    try {
-      final res = await _kControlsChannel.invokeMethod('getControls');
-      if (!mounted || res == null) return;
-      final s = EngineControlsState.fromMap(res);
-      setState(() {
-        _state = s;
-        _sliderRpm = s.rpm;
-        _sliderAngle = s.angleDeg;
-      });
-      widget.onStateChanged?.call(s);
-    } on MissingPluginException {
-      // Non-Android or channel not ready; ignore.
-    } catch (_) {}
-  }
-
-  Future<void> _send(String method, Map<String, Object?> args) async {
-    try {
-      final res = await _kControlsChannel.invokeMethod(method, args);
+  // Serialize commands (including resume after a paused Start/Stop). A new
+  // command invalidates any older reply, even a poll already on the wire.
+  void _send(String method, [Map<String, Object?>? args]) {
+    final revision = ++_revision;
+    _busy = true;
+    _tail = _tail.then((_) async {
       if (!mounted) return;
-      if (res != null) {
-        final s = EngineControlsState.fromMap(res);
-        setState(() => _state = s);
-        widget.onStateChanged?.call(s);
+      Map<String, Object?>? result;
+      try {
+        result = await _controls.invokeMapMethod<String, Object?>(method, args);
+        if (!mounted) return;
+        if (method == 'setRpm' &&
+            args?['activeOnly'] != true &&
+            result?['paused'] == true) {
+          result = await _controls.invokeMapMethod<String, Object?>(
+            'setPaused',
+            {'paused': false},
+          );
+        }
+      } on MissingPluginException {
+        // The platform view may still be attaching.
+        result = null;
+      } on PlatformException {
+        result = null;
+      } finally {
+        if (revision == _revision) _busy = false;
       }
-    } on MissingPluginException {
-    } catch (_) {}
-  }
-
-  Future<void> _setRpm(double rpm) async {
-    setState(() {
-      _sliderRpm = rpm;
-      _state = EngineControlsState(
-        rpm: rpm,
-        actualRpm: _state.actualRpm,
-        state: _state.state,
-        paused: _state.paused,
-        visibleMask: _state.visibleMask,
-        angleDeg: _state.angleDeg,
-      );
+      if (!mounted || revision != _revision) return;
+      if (result == null || result.isEmpty) {
+        if (_connected) setState(() => _connected = false);
+        return;
+      }
+      final next = EngineControlsState.fromMap(result);
+      setState(() {
+        _state = next;
+        _connected = true;
+        if (next.active) _idle = next.rpm.clamp(_minIdle, _maxIdle).toDouble();
+        if (!next.paused) _dragAngle = null;
+      });
+      widget.onStateChanged?.call(next);
     });
-    await _send('setRpm', {'rpm': rpm});
   }
 
-  Future<void> _setPaused(bool paused) async {
-    setState(() => _state = EngineControlsState(
-          rpm: _state.rpm,
-          actualRpm: _state.actualRpm,
-          state: _state.state,
-          paused: paused,
-          visibleMask: _state.visibleMask,
-          angleDeg: _state.angleDeg,
-        ));
-    await _send('setPaused', {'paused': paused});
-  }
-
-  Future<void> _setVisible(int part, bool visible) async {
-    await _send('setPartVisible', {'part': part, 'visible': visible});
-  }
-
-  Future<void> _setAdaptiveResolution(bool adaptive) async {
-    setState(() => _adaptiveResolution = adaptive);
-    await _send('setResolutionScaleLocked', {'locked': !adaptive});
-  }
-
-  Future<void> _setAngle(double deg) async {
+  void _commitIdle(double value) {
     setState(() {
-      _sliderAngle = deg;
-      _state = EngineControlsState(
-        rpm: _state.rpm,
-        actualRpm: _state.actualRpm,
-        state: _state.state,
-        paused: _state.paused,
-        visibleMask: _state.visibleMask,
-        angleDeg: deg,
-      );
+      _idle = value.roundToDouble();
+      _dragIdle = null;
     });
-    await _send('setAngleDegrees', {'degrees': deg});
+    // Staging an idle while stopped must never operate the starter. Native
+    // rechecks this condition in case a start fails during the drag.
+    if (_state.active) _send('setRpm', {'rpm': _idle, 'activeOnly': true});
   }
+
+  void _preview(double degrees) {
+    setState(() => _dragAngle = degrees);
+    // Drop intermediate poses if the renderer is busy. Always send the final one.
+    if (!_busy) _send('setAngleDegrees', {'degrees': degrees});
+  }
+
+  double get _angle => (_dragAngle ?? _state.angleDeg).clamp(0.0, 720.0);
 
   @override
   Widget build(BuildContext context) {
-    final s = _state;
-    final compact = widget.compact;
-    return Container(
-      width: compact ? null : 300,
-      decoration: BoxDecoration(
-        color: compact ? Colors.transparent : Colors.black.withOpacity(0.55),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      padding: compact ? EdgeInsets.zero : const EdgeInsets.fromLTRB(12, 10, 12, 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              const Text('Controls', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-              const Spacer(),
-              Text('${s.angleDeg.toStringAsFixed(0)}°',
-                  style: const TextStyle(fontSize: 12, color: Colors.white70)),
-            ],
-          ),
-          const SizedBox(height: 8),
-
-          // ---- part visibility -------------------------------------------
-          Wrap(
-            spacing: 6,
-            children: [
-              _partChip(0, 'Crank', s.visible(0)),
-              _partChip(1, 'Rod', s.visible(1)),
-              _partChip(2, 'Piston', s.visible(2)),
-              _partChip(
-                -1,
-                'Adaptive res',
-                _adaptiveResolution,
-                onTap: () => _setAdaptiveResolution(!_adaptiveResolution),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-
-          // ---- speed ------------------------------------------------------
-          Row(
-            children: [
-              const Text('Speed', style: TextStyle(fontSize: 12)),
-              const Spacer(),
-              Text('${_state.actualRpm.toStringAsFixed(0)} rpm  ${_state.stateName}',
-                  style: const TextStyle(fontSize: 12, color: Colors.white70)),
-            ],
-          ),
-          SliderTheme(
-            data: SliderThemeData(
-              trackHeight: 2,
-              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
-              overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
-            ),
-            child: Slider(
-              min: 0,
-              max: 1500,
-              divisions: 150,
-              value: _sliderRpm.clamp(0, 1500).toDouble(),
-              onChanged: (v) {
-                _draggingSpeed = true;
-                setState(() => _sliderRpm = v);
-              },
-              onChangeEnd: (v) {
-                _draggingSpeed = false;
-                _setRpm(v);
-              },
-            ),
-          ),
-
-          // ---- pause + angle scrub ---------------------------------------
-          Row(
-            children: [
-              _iconButton(
-                s.paused ? Icons.play_arrow : Icons.pause,
-                s.paused ? 'Play' : 'Pause',
-                () => _setPaused(!s.paused),
-              ),
-              const SizedBox(width: 6),
-              const Text('Angle', style: TextStyle(fontSize: 12)),
-              Expanded(
-                child: SliderTheme(
-                  data: SliderThemeData(
-                    trackHeight: 2,
-                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-                    overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
-                  ),
-                  child: Slider(
-                    min: 0,
-                    max: 360,
-                    value: _sliderAngle.clamp(0, 360).toDouble(),
-                    onChanged: (v) {
-                      _draggingAngle = true;
-                      setState(() => _sliderAngle = v);
-                    },
-                    onChangeEnd: (v) {
-                      _draggingAngle = false;
-                      _setAngle(v);
+    return Material(
+      color: const Color(0xff131b24),
+      borderRadius: BorderRadius.circular(widget.compact ? 0 : 16),
+      clipBehavior: Clip.antiAlias,
+      child: DefaultTextStyle.merge(
+        style: const TextStyle(color: Colors.white, fontSize: 13),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _status(),
+            _navigation(),
+            const Divider(height: 1, color: Colors.white12),
+            Expanded(
+              child: Scrollbar(
+                controller: _scroll,
+                child: ScrollConfiguration(
+                  behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+                  child: SingleChildScrollView(
+                    controller: _scroll,
+                    padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
+                    child: switch (_page) {
+                      _Page.run => _run(),
+                      _Page.view => _view(),
+                      _Page.inspect => _connected
+                          ? Inspection(state: _state)
+                          : const Text('Waiting for engine measurements…'),
+                      _Page.trace => PressureTrace(
+                        samples: _connected ? _state.pressureTrace : const [],
+                        paused: _state.paused,
+                        compact: widget.compact && !widget.expanded,
+                      ),
                     },
                   ),
                 ),
               ),
-            ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _status() {
+    final s = _state;
+    return Container(
+      height: 36,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      color: const Color(0xff1c2835),
+      child: Row(
+        spacing: 6,
+        children: [
+          Icon(
+            s.paused ? Icons.pause_circle_outline : Icons.circle,
+            size: s.paused ? 16 : 9,
+            color: !_connected || s.paused
+                ? Colors.white70
+                : s.reason != 0 || s.state == 5
+                ? const Color(0xfffab219)
+                : s.active
+                ? const Color(0xff5bd3a5)
+                : Colors.white60,
           ),
-          if (!compact) ...[
-            const SizedBox(height: 2),
-            const Text('Drag to scrub the crank angle (auto-pauses for inspection)',
-                style: TextStyle(fontSize: 10, color: Colors.white54)),
+          Flexible(
+            flex: 4,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                !_connected ? 'Connecting…' : s.paused ? 'Paused' : s.stateName,
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+              ),
+            ),
+          ),
+          if (_connected) ...[
+            Flexible(
+              flex: 4,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(s.paused ? 'Pose only' : '${s.actualRpm.round()} rpm'),
+              ),
+            ),
+            Expanded(
+              flex: 7,
+              child: FittedBox(
+                alignment: Alignment.centerRight,
+                fit: BoxFit.scaleDown,
+                child: Text('${strokeAt(_angle)}  ${_angle.floor()}°'),
+              ),
+            ),
           ],
         ],
       ),
     );
   }
 
-  Widget _partChip(int part, String label, bool on, {VoidCallback? onTap}) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(20),
-      onTap: onTap ?? () => _setVisible(part, !on),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-        decoration: BoxDecoration(
-          color: on ? const Color(0xFF2E7D32) : Colors.white12,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: on ? const Color(0xFF66BB6A) : Colors.white24),
+  Widget _navigation() {
+    const labels = ['Run', 'View', 'Inspect', 'Trace'];
+    return Row(
+      children: [
+        for (final page in _Page.values)
+          Expanded(
+            child: Semantics(
+              selected: page == _page,
+              button: true,
+              child: InkWell(
+                onTap: () {
+                  _scroll.jumpTo(0);
+                  setState(() => _page = page);
+                },
+                child: Container(
+                  alignment: Alignment.center,
+                  height: 44,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  decoration: BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(
+                        width: 2,
+                        color: page == _page
+                            ? Theme.of(context).colorScheme.primary
+                            : Colors.transparent,
+                      ),
+                    ),
+                  ),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      labels[page.index],
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        color: page == _page ? Colors.white : Colors.white70,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        if (widget.onToggleSize != null)
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            tooltip: widget.expanded ? 'Shrink controls' : 'Expand controls',
+            onPressed: widget.onToggleSize,
+            icon: Icon(widget.expanded ? Icons.expand_more : Icons.expand_less),
+          ),
+      ],
+    );
+  }
+
+  Widget _run() {
+    final s = _state;
+    final idle = _dragIdle ?? _idle;
+    const padding = EdgeInsets.symmetric(horizontal: 6);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          spacing: 6,
+          children: [
+            Expanded(
+              child: FilledButton(
+                style: FilledButton.styleFrom(padding: padding),
+                onPressed: !_connected || s.active
+                    ? null
+                    : () => _send('setRpm', {'rpm': _idle}),
+                child: const FittedBox(child: Text('Start')),
+              ),
+            ),
+            Expanded(
+              child: OutlinedButton(
+                style: OutlinedButton.styleFrom(padding: padding),
+                onPressed: !_connected ? null : () => _send('setRpm', {'rpm': 0.0}),
+                child: const FittedBox(child: Text('Stop')),
+              ),
+            ),
+            Expanded(
+              child: FilledButton.tonal(
+                style: FilledButton.styleFrom(padding: padding),
+                onPressed: !_connected
+                    ? null
+                    : () => _send('setPaused', {'paused': !s.paused}),
+                child: FittedBox(child: Text(s.paused ? 'Resume' : 'Pause')),
+              ),
+            ),
+          ],
         ),
-        child: Text(
-          label,
-          style: TextStyle(fontSize: 12, color: on ? Colors.white : Colors.white60),
+        if (s.reason != 0)
+          Row(
+            spacing: 6,
+            children: [
+              const Icon(Icons.warning_amber, color: Color(0xfffab219), size: 18),
+              Expanded(child: Text('Reason: ${s.reasonName}')),
+            ],
+          ),
+        if (s.paused) ...[
+          Row(
+            children: [
+              const Text('Pose'),
+              Expanded(
+                child: Slider(
+                  max: 720,
+                  value: _angle,
+                  semanticFormatterCallback: (v) => '${v.round()} degrees',
+                  onChanged: _connected ? _preview : null,
+                  onChangeEnd: (degrees) {
+                    setState(() => _dragAngle = null);
+                    _send('setAngleDegrees', {'degrees': degrees});
+                  },
+                ),
+              ),
+              Text('${_angle.floor()}°'),
+            ],
+          ),
+          Geometry(state: s),
+          const Text('Thermodynamics frozen. Resume returns to the simulation.'),
+          const SizedBox(height: 6),
+        ],
+        Row(
+          spacing: 4,
+          children: [
+            const Tooltip(message: 'Playback speed · RPM unchanged', child: Icon(Icons.slow_motion_video, size: 20)),
+            for (final entry in _speeds.entries)
+              Expanded(
+                child: _choice(
+                  entry.value,
+                  (s.timeScale - entry.key).abs() < .0001,
+                  () => _send('setTimeScale', {'scale': entry.key}),
+                ),
+              ),
+          ],
         ),
+        if (!s.paused)
+          Row(
+            children: [
+              const Text('Idle'),
+              Expanded(
+                child: Slider(
+                  min: _minIdle,
+                  max: _maxIdle,
+                  divisions: 42,
+                  value: idle,
+                  semanticFormatterCallback: (v) => '${v.round()} rpm',
+                  onChanged: (v) => setState(() => _dragIdle = v),
+                  onChangeEnd: _commitIdle,
+                ),
+              ),
+              Text('${idle.round()} rpm'),
+            ],
+          ),
+        Row(
+          spacing: 8,
+          children: [
+            Expanded(
+              child: DropdownButton<int>(
+                isExpanded: true,
+                value: s.fault >= 0 && s.fault < _faults.length ? s.fault : null,
+                hint: const Text('Fault'),
+                style: Theme.of(context).textTheme.bodySmall,
+                selectedItemBuilder: (context) => [
+                  for (final name in _faults)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: FittedBox(fit: BoxFit.scaleDown, child: Text('Fault: $name')),
+                    ),
+                ],
+                items: [
+                  for (final (id, name) in _faults.indexed)
+                    DropdownMenuItem(value: id, child: Text(name)),
+                ],
+                onChanged: !_connected ? null : (fault) {
+                  if (fault != null) _send('setFault', {'fault': fault});
+                },
+              ),
+            ),
+            TextButton(
+              style: TextButton.styleFrom(padding: padding),
+              onPressed: !_connected ? null : () => _send('resetCold'),
+              child: const Text('Cold reset'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        const Text(
+          'Playback changes time, not RPM. Pause to scrub 0–720°.',
+          style: TextStyle(color: Colors.white70),
+        ),
+        if (_connected && !s.paused) ...[
+          const Divider(height: 22),
+          StartReadings(state: s),
+        ],
+      ],
+    );
+  }
+
+  Widget _choice(String label, bool selected, VoidCallback choose) {
+    return Semantics(
+      selected: selected,
+      child: TextButton(
+        style: TextButton.styleFrom(
+          foregroundColor: selected ? Colors.white : Colors.white70,
+          backgroundColor: selected ? const Color(0xff284e75) : Colors.white.withValues(alpha: .05),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+        ),
+        onPressed: _connected ? choose : null,
+        child: FittedBox(fit: BoxFit.scaleDown, child: Text(label)),
       ),
     );
   }
 
-  Widget _iconButton(IconData icon, String tooltip, VoidCallback onTap) {
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(20),
-        onTap: onTap,
-        child: Container(
-          width: 34,
-          height: 34,
-          decoration: BoxDecoration(
-            color: Colors.white12,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: Colors.white24),
-          ),
-          child: Icon(icon, size: 18),
+  Widget _view() {
+    final s = _state;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SectionTitle('Camera · ${s.cameraName}'),
+        Wrap(
+          spacing: 6,
+          children: [
+            for (final (id, name) in cameraPresets.indexed)
+              _choice(name, s.cameraPreset == id, () => _send('setCameraPreset', {'preset': id})),
+          ],
         ),
-      ),
+        const SectionTitle('Visible parts'),
+        Wrap(
+          spacing: 6,
+          children: [
+            for (final (part, label) in _parts.indexed)
+              FilterChip(
+                label: Text(label),
+                selected: s.visible(part),
+                onSelected: !_connected ? null : (visible) => _send('setPartVisible', {
+                  'part': part,
+                  'visible': visible,
+                }),
+              ),
+          ],
+        ),
+        SectionTitle('Render quality · ${s.qualityName}'),
+        Wrap(
+          spacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            FilterChip(
+              label: const Text('Adaptive res'),
+              selected: !s.resolutionScaleLocked,
+              onSelected: !_connected ? null : (adaptive) => _send('setResolutionScaleLocked', {
+                'locked': !adaptive,
+              }),
+            ),
+            if (!_diagnostics)
+              TextButton(
+                onPressed: () => setState(() => _diagnostics = true),
+                child: const Text('Diagnostics'),
+              ),
+          ],
+        ),
+        if (_diagnostics)
+          MonitoringOverlay(
+            expanded: true,
+            onClose: () => setState(() => _diagnostics = false),
+          ),
+        const SizedBox(height: 8),
+        const Text(
+          'Drag to orbit · Two fingers to pan · Pinch to zoom. Use Move to reposition the assembly.\n\n'
+          'Blue shows intake flow, a blue-white flash marks spark, and orange shows heat release and exhaust. '
+          'Gas motion illustrates the single-zone model, not 3D CFD.',
+          style: TextStyle(color: Colors.white70),
+        ),
+      ],
     );
   }
 }

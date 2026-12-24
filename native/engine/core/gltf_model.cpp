@@ -4,266 +4,251 @@
 #include "engine/core/log.h"
 
 #include <algorithm>
+#include <cstring>
+#include <memory>
 
 namespace engine {
-
 namespace {
-constexpr const char* kTag = "GltfModel";
-
-const char* kDefaultVertexShader = R"(#version 300 es
-layout(location = 0) in vec3 aPosition;
-layout(location = 1) in vec3 aNormal;
-uniform mat4 uViewProj;
-uniform mat4 uModel;
-out vec3 vNormal;
-out vec3 vWorldPos;
+constexpr const char* kVertex = R"(#version 300 es
+layout(location=0) in vec3 aPosition;
+layout(location=1) in vec3 aNormal;
+layout(location=2) in float aAO;
+uniform mat4 uViewProj, uModel;
+uniform vec3 uOffset;
+out vec3 vNormal, vLocal;
+out float vAO;
 void main() {
-    vec4 worldPos = uModel * vec4(aPosition, 1.0);
-    vWorldPos = worldPos.xyz;
-    vNormal = mat3(uModel) * aNormal;
-    gl_Position = uViewProj * worldPos;
+    vec4 local = uModel * vec4(aPosition * 10.0, 1.0);
+    // Orthogonal axes with optional nonuniform scale (spring, gases).
+    mat3 m = mat3(uModel);
+    vec3 squares = vec3(dot(m[0],m[0]),dot(m[1],m[1]),dot(m[2],m[2]));
+    vNormal = normalize(m * (aNormal/squares));
+    vLocal = local.xyz;
+    vAO = aAO;
+    gl_Position = uViewProj * vec4(vLocal + uOffset, 1.0);
 }
 )";
 
-const char* kDefaultFragmentShader = R"(#version 300 es
-precision mediump float;
-in vec3 vNormal;
-in vec3 vWorldPos;
-uniform vec3 uCameraPos;
-uniform vec3 uBaseColor;
+constexpr const char* kFragment = R"(#version 300 es
+precision highp float;
+in vec3 vNormal, vLocal;
+in float vAO;
+uniform vec3 uEye, uColor;
+uniform vec2 uMaterial;
+uniform vec2 uGas;     // 0 solid, 1 charge, 2 spark, 3/4 heat, 5/6 ports; signed strength
+uniform vec4 uCycle;   // crank angle, gas K, heat release, electrical discharge
+uniform int uTier;
 out vec4 fragColor;
+
+vec4 gas(float facing) {
+    float strength = abs(uGas.y);
+    float swirl = .5;
+    if (uTier == 0) {
+        vec3 q = vLocal*34.0;
+        swirl += .27*sin(q.y+sin(q.x+uCycle.x*9.0)) + .21*sin(q.z*2.0+q.x-q.y+uCycle.x*5.0);
+    }
+    if (uGas.x < 1.5) {
+        float hot = smoothstep(570.,1600.,uCycle.y);
+        vec3 charge = mix(vec3(.13,.68,1.),vec3(1.,.55,.19),hot);
+        return vec4(charge, strength*(.65+.45*swirl));
+    }
+    if (uGas.x < 2.5) return vec4(.82,.96,1.,.75+.25*strength);
+    if (uGas.x < 4.5) {
+        float center = smoothstep(.0,.97,facing*.78+swirl*.66);
+        float edge = smoothstep(.03,.6,facing + .54*swirl);
+        vec3 c = mix(vec3(1.,.23,.025),vec3(1.,.98,.72),center*sqrt(strength));
+        return vec4(c,edge*sqrt(strength)*(.45+.55*center));
+    }
+    bool inlet = uGas.x < 5.5;
+    float along = max(abs(vLocal.z)-.15,0.) + max(2.22-vLocal.y,0.) * -1.;
+    float streak = .5+.5*cos(along*49.+sign(uGas.y)*uCycle.x*14.);
+    vec3 c = inlet ? vec3(.16,.84,1.) : vec3(1.,.46,.19);
+    return vec4(c,sqrt(strength)*(.15+.56*streak));
+}
+
 void main() {
-    vec3 N = normalize(vNormal);
-    vec3 L = normalize(vec3(0.6, 0.9, 0.6));   // key light
-    vec3 L2 = normalize(vec3(-0.7, 0.35, -0.5)); // fill light
-    vec3 V = normalize(uCameraPos - vWorldPos);
-    vec3 H = normalize(L + V);
-
-    // Two-sided lighting: the meshes are not guaranteed to be wound front-facing,
-    // and back faces were previously rendered with N flipped (near-black).
-    float diff = max(abs(dot(N, L)), 0.0);
-    float fill = max(abs(dot(N, L2)), 0.0);
-    float spec = pow(max(abs(dot(N, H)), 0.0), 32.0);
-
-    // Albedo comes from the glTF material (baseColorFactor), so each part shows
-    // its CAD appearance instead of one flat grey.
-    vec3 ambient = vec3(0.14, 0.15, 0.17);
-    vec3 diffuse = uBaseColor * diff;
-    vec3 fillTerm = uBaseColor * 0.22 * fill;
-    vec3 specular = vec3(0.20, 0.20, 0.20) * spec;
-
-    fragColor = vec4(clamp(ambient + diffuse + fillTerm + specular, 0.0, 1.0), 1.0);
+    vec3 v = normalize(uEye-vLocal);
+    vec3 n = normalize(vNormal);
+    if (dot(v,n)<0.) n=-n;
+    float facing = max(dot(v,n),0.);
+    if (uGas.x > .5) {
+        fragColor = gas(facing);
+        return;
+    }
+    vec3 light = normalize(vec3(-.47,.82,.57));
+    float key = max(dot(n,light),0.);
+    float sky = .5+.5*n.y;
+    float metal = uMaterial.x, rough = uMaterial.y;
+    float ao = vAO;
+    // Soften the cavern beneath the cylinder without baking piston shadows in place.
+    float wall = 1.-smoothstep(.285,.32,length(vLocal.xz));
+    wall *= smoothstep(.84,.96,vLocal.y)*(1.-smoothstep(2.04,2.11,vLocal.y));
+    ao *= 1.-.21*wall;
+    vec3 color = uColor*(vec3(.07,.10,.16)+.17*sky+.82*key)*ao;
+    if (uTier<2) {
+        color *= 1.-.48*metal;
+        vec3 r = reflect(-v,n);
+        float rim = max(dot(n,normalize(vec3(.77,.45,-.6))),0.);
+        float spec = pow(max(dot(n,normalize(v+light)),0.),mix(115.,11.,rough));
+        float fresnel = pow(1.-min(1.,facing),4.);
+        vec3 tint = mix(vec3(1.),uColor,metal);
+        color += ao*(tint*(.96*spec+.46*rim*rim)+vec3(.18,.23,.31)*fresnel);
+        if (uTier==0) {
+            // Two long studio reflections, softened by material roughness.
+            float band = abs(abs(r.x+.17*r.z)-.65);
+            float strip = (1.-smoothstep(.04,.1+rough*.7,band))*(1.-rough);
+            color += ao*tint*metal*(.92*strip+.51*smoothstep(.56,.97,r.y));
+        }
+    }
+    if (uCycle.z>0.) {
+        vec3 d=vLocal-vec3(0.,2.,0.);
+        color += vec3(1.,.27,.04)*uCycle.z/(1.+dot(d,d)*68.);
+    }
+    // The electrode gap is only 0.8 mm. Let it illuminate the plug recess
+    // independently of heat release, including a flooded misfire.
+    if (uCycle.w>0.) {
+        vec3 d=vLocal-vec3(-.178,2.15587,0.);
+        float glow = 1./(1.+dot(d,d)*310.);
+        color += vec3(.52,1.55,4.)*uCycle.w*glow*glow;
+    }
+    fragColor = vec4(sqrt(max(color/(.91+color*.36),vec3(0.))),1.);
 }
 )";
 
+struct Vertex { float position[3], normal[3], ao; };
+
+bool ReadBatch(const cgltf_primitive& prim, std::vector<Vertex>& vertices, std::vector<uint32_t>& indices) {
+    const cgltf_accessor *p=nullptr, *n=nullptr, *ao=nullptr;
+    for (size_t i=0; i<prim.attributes_count; ++i) {
+        const auto& attr = prim.attributes[i];
+        if (attr.type==cgltf_attribute_type_position) p=attr.data;
+        if (attr.type==cgltf_attribute_type_normal) n=attr.data;
+        if (attr.name && std::strcmp(attr.name,"_AO")==0) ao=attr.data;
+    }
+    if (!prim.material || !prim.indices || !p || !n || !ao || p->count==0 ||
+        n->count!=p->count || ao->count!=p->count || prim.type!=cgltf_primitive_type_triangles) return false;
+    vertices.resize(p->count);
+    for (size_t i=0; i<p->count; ++i) {
+        auto& v=vertices[i];
+        if (!cgltf_accessor_read_float(p,i,v.position,3) || !cgltf_accessor_read_float(n,i,v.normal,3) ||
+            !cgltf_accessor_read_float(ao,i,&v.ao,1)) return false;
+    }
+    indices.resize(prim.indices->count);
+    return !indices.empty() && cgltf_accessor_unpack_indices(prim.indices,indices.data(),sizeof(uint32_t),indices.size())==indices.size();
+}
 } // namespace
 
-ShaderProgram GltfModel::shader_;
-int GltfModel::shaderRefCount_ = 0;
-
-GltfModel::GltfModel() {
-    // NOTE: the GL context is not necessarily current when models are
-    // constructed (EngineCore is built before the EGL surface exists), so the
-    // shader is compiled lazily on first Draw() instead of here.
-    shaderRefCount_++;
-}
-
-GltfModel::~GltfModel() {
-    Destroy();
-    ReleaseShader();
-}
-
-void GltfModel::InitializeShader() {
-    if (shaderRefCount_ == 0) {
-        if (!shader_.Compile(kDefaultVertexShader, kDefaultFragmentShader)) {
-            ENGINE_LOGE(kTag, "Failed to compile GLTF shader");
-        }
-    }
-    shaderRefCount_++;
-}
-
-void GltfModel::ReleaseShader() {
-    shaderRefCount_--;
-    if (shaderRefCount_ == 0) {
-        shader_.Destroy();
-    }
-}
-
 bool GltfModel::Load(const void* data, size_t size) {
-    cgltf_options options = {};
-    cgltf_data* gltf_data = nullptr;
-    cgltf_result result = cgltf_parse(&options, data, size, &gltf_data);
-
-    if (result != cgltf_result_success) {
-        ENGINE_LOGE(kTag, "Failed to parse GLTF data: %d", (int)result);
-        return false;
-    }
-
-    result = cgltf_load_buffers(&options, gltf_data, nullptr);
-    if (result != cgltf_result_success) {
-        ENGINE_LOGE(kTag, "Failed to load GLTF buffers: %d", (int)result);
-        cgltf_free(gltf_data);
-        return false;
-    }
-
-    for (cgltf_size i = 0; i < gltf_data->meshes_count; ++i) {
-        const cgltf_mesh& mesh = gltf_data->meshes[i];
-        for (cgltf_size j = 0; j < mesh.primitives_count; ++j) {
-            const cgltf_primitive& prim = mesh.primitives[j];
-
-            GltfMesh glMesh;
-            glGenVertexArrays(1, &glMesh.vao);
-            glBindVertexArray(glMesh.vao);
-
-            // Position
-            cgltf_accessor* posAttr = nullptr;
-            for (cgltf_size k = 0; k < prim.attributes_count; ++k) {
-                if (prim.attributes[k].type == cgltf_attribute_type_position) {
-                    posAttr = prim.attributes[k].data;
-                    break;
-                }
-            }
-
-            if (posAttr) {
-                GLuint vbo;
-                glGenBuffers(1, &vbo);
-                glBindBuffer(GL_ARRAY_BUFFER, vbo);
-                
-                size_t posSize = posAttr->count * sizeof(float) * 3;
-                std::vector<float> posData(posAttr->count * 3);
-                for (cgltf_size k = 0; k < posAttr->count; ++k) {
-                    cgltf_accessor_read_float(posAttr, k, &posData[k * 3], 3);
-                }
-                glBufferData(GL_ARRAY_BUFFER, posSize, posData.data(), GL_STATIC_DRAW);
-                glEnableVertexAttribArray(0);
-                glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
-                glMesh.vbos.push_back(vbo);
-
-                // Accumulate the model bounds so the camera can frame whatever
-                // parts happen to be loaded (the assembly is much taller than
-                // the crankshaft alone).
-                for (size_t k = 0; k + 2 < posData.size(); k += 3) {
-                    const float x = posData[k], y = posData[k + 1], z = posData[k + 2];
-                    if (!hasBounds_) {
-                        boundsMin_ = Vec3{x, y, z};
-                        boundsMax_ = Vec3{x, y, z};
-                        hasBounds_ = true;
-                    } else {
-                        boundsMin_.x = std::min(boundsMin_.x, x);
-                        boundsMin_.y = std::min(boundsMin_.y, y);
-                        boundsMin_.z = std::min(boundsMin_.z, z);
-                        boundsMax_.x = std::max(boundsMax_.x, x);
-                        boundsMax_.y = std::max(boundsMax_.y, y);
-                        boundsMax_.z = std::max(boundsMax_.z, z);
-                    }
-                }
-            }
-
-            // Normals
-            cgltf_accessor* normAttr = nullptr;
-            for (cgltf_size k = 0; k < prim.attributes_count; ++k) {
-                if (prim.attributes[k].type == cgltf_attribute_type_normal) {
-                    normAttr = prim.attributes[k].data;
-                    break;
-                }
-            }
-
-            if (normAttr) {
-                GLuint vbo;
-                glGenBuffers(1, &vbo);
-                glBindBuffer(GL_ARRAY_BUFFER, vbo);
-                size_t normSize = normAttr->count * sizeof(float) * 3;
-                std::vector<float> normData(normAttr->count * 3);
-                for (cgltf_size k = 0; k < normAttr->count; ++k) {
-                    cgltf_accessor_read_float(normAttr, k, &normData[k * 3], 3);
-                }
-                glBufferData(GL_ARRAY_BUFFER, normSize, normData.data(), GL_STATIC_DRAW);
-                glEnableVertexAttribArray(1);
-                glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
-                glMesh.vbos.push_back(vbo);
-            }
-
-            // Indices
-            if (prim.indices) {
-                glGenBuffers(1, &glMesh.ebo);
-                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, glMesh.ebo);
-                glMesh.count = (GLsizei)prim.indices->count;
-                
-                size_t indexSize = prim.indices->count * sizeof(uint32_t);
-                std::vector<uint32_t> indexData(prim.indices->count);
-                for (cgltf_size k = 0; k < prim.indices->count; ++k) {
-                    indexData[k] = (uint32_t)cgltf_accessor_read_index(prim.indices, k);
-                }
-                glBufferData(GL_ELEMENT_ARRAY_BUFFER, indexSize, indexData.data(), GL_STATIC_DRAW);
-            } else {
-                glMesh.count = (GLsizei)posAttr->count;
-            }
-
-            // Material base colour: the GLBs carry a glTF material
-            // (pbrMetallicRoughness.baseColorFactor); use its RGB as albedo.
-            if (prim.material) {
-                const cgltf_float* c = prim.material->pbr_metallic_roughness.base_color_factor;
-                glMesh.baseColor[0] = c[0];
-                glMesh.baseColor[1] = c[1];
-                glMesh.baseColor[2] = c[2];
-            }
-
-            meshes_.push_back(glMesh);
-            glBindVertexArray(0);
+    cgltf_options options{};
+    cgltf_data* raw=nullptr;
+    if (!data || cgltf_parse(&options,data,size,&raw)!=cgltf_result_success) return false;
+    std::unique_ptr<cgltf_data,decltype(&cgltf_free)> doc(raw,cgltf_free);
+    if (cgltf_load_buffers(&options,raw,nullptr)!=cgltf_result_success ||
+        cgltf_validate(raw)!=cgltf_result_success || raw->animations_count!=0) return false;
+    Destroy();
+    if (!shader_.Compile(kVertex,kFragment)) return false;
+    const GLuint id=shader_.Id();
+    vp_=glGetUniformLocation(id,"uViewProj");
+    model_=glGetUniformLocation(id,"uModel");
+    eye_=glGetUniformLocation(id,"uEye");
+    material_=glGetUniformLocation(id,"uMaterial");
+    color_=glGetUniformLocation(id,"uColor");
+    tier_=glGetUniformLocation(id,"uTier");
+    gas_=glGetUniformLocation(id,"uGas");
+    cycle_=glGetUniformLocation(id,"uCycle");
+    offset_=glGetUniformLocation(id,"uOffset");
+    std::vector<Vertex> vertices;
+    std::vector<uint32_t> indices;
+    std::array<bool,JointCount> seen{};
+    for (size_t i=0; i<raw->meshes_count; ++i) {
+        const auto& mesh=raw->meshes[i];
+        int key=0;
+        while (key<JointCount && mesh.name && std::strcmp(mesh.name,kBinding[key].name)!=0) ++key;
+        if (!mesh.name || key==JointCount || mesh.primitives_count!=1 ||
+            !ReadBatch(mesh.primitives[0],vertices,indices)) {
+            ENGINE_LOGE("Cutaway","Invalid mesh %zu",i);
+            Destroy();
+            return false;
         }
+        seen[key]=true;
+        auto& b=meshes_.emplace_back();
+        b.joint=key;
+        b.count=static_cast<GLsizei>(indices.size());
+        const auto& pbr=mesh.primitives[0].material->pbr_metallic_roughness;
+        std::copy_n(pbr.base_color_factor,3,b.albedo);
+        b.metal=pbr.metallic_factor;
+        b.rough=pbr.roughness_factor;
+        glGenVertexArrays(1,&b.vao);
+        glBindVertexArray(b.vao);
+        glGenBuffers(1,&b.vbo);
+        glBindBuffer(GL_ARRAY_BUFFER,b.vbo);
+        glBufferData(GL_ARRAY_BUFFER,vertices.size()*sizeof(Vertex),vertices.data(),GL_STATIC_DRAW);
+        glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),nullptr);
+        glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,normal)));
+        glVertexAttribPointer(2,1,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,ao)));
+        for (int k=0; k<3; ++k) glEnableVertexAttribArray(k);
+        glGenBuffers(1,&b.ebo);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,b.ebo);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER,indices.size()*sizeof(uint32_t),indices.data(),GL_STATIC_DRAW);
+        glBindVertexArray(0);
     }
-
-    cgltf_free(gltf_data);
-    isLoaded_ = true;
+    if (std::find(seen.begin(),seen.end(),false)!=seen.end()) {
+        Destroy();
+        return false;
+    }
+    // All opaque geometry first; gas overlays use depth testing without depth writes.
+    std::stable_sort(meshes_.begin(),meshes_.end(),[](const Batch& a,const Batch& b){return a.joint<b.joint;});
     return true;
 }
 
 void GltfModel::Destroy() {
-    for (auto& mesh : meshes_) {
-        glDeleteVertexArrays(1, &mesh.vao);
-        for (auto vbo : mesh.vbos) {
-            glDeleteBuffers(1, &vbo);
-        }
-        if (mesh.ebo) {
-            glDeleteBuffers(1, &mesh.ebo);
-        }
+    for (auto& b:meshes_) {
+        glDeleteVertexArrays(1,&b.vao);
+        glDeleteBuffers(1,&b.vbo);
+        glDeleteBuffers(1,&b.ebo);
     }
     meshes_.clear();
-    isLoaded_ = false;
+    shader_.Destroy();
 }
 
-void GltfModel::Draw(const Mat4& viewProj, const Mat4& model, const Vec3& cameraPos) {
-    if (!isLoaded_) return;
-
-    // Lazy shader compile: the GL context is only guaranteed current here.
-    if (shader_.Id() == 0) {
-        if (!shader_.Compile(kDefaultVertexShader, kDefaultFragmentShader)) {
-            ENGINE_LOGE(kTag, "Failed to compile GLTF shader");
-            return;
-        }
-    }
-
+void GltfModel::Draw(const Mat4& vp, const Vec3& offset, const Vec3& camera,
+                     const Mechanism& pose, unsigned visible, int quality, float phase, float temperature) {
+    if (meshes_.empty()) return;
     glUseProgram(shader_.Id());
-    
-    GLint uViewProj = glGetUniformLocation(shader_.Id(), "uViewProj");
-    GLint uModel = glGetUniformLocation(shader_.Id(), "uModel");
-    GLint uCameraPos = glGetUniformLocation(shader_.Id(), "uCameraPos");
-    GLint uBaseColor = glGetUniformLocation(shader_.Id(), "uBaseColor");
-
-    glUniformMatrix4fv(uViewProj, 1, GL_FALSE, viewProj.Ptr());
-    glUniformMatrix4fv(uModel, 1, GL_FALSE, model.Ptr());
-    glUniform3f(uCameraPos, cameraPos.x, cameraPos.y, cameraPos.z);
-
-    for (const auto& mesh : meshes_) {
-        glUniform3f(uBaseColor, mesh.baseColor[0], mesh.baseColor[1], mesh.baseColor[2]);
-        glBindVertexArray(mesh.vao);
-        if (mesh.ebo) {
-            glDrawElements(GL_TRIANGLES, mesh.count, GL_UNSIGNED_INT, nullptr);
+    glUniformMatrix4fv(vp_,1,GL_FALSE,vp.Ptr());
+    glUniform3f(offset_,offset.x,offset.y,offset.z);
+    const Vec3 eye = camera-offset;
+    glUniform3f(eye_,eye.x,eye.y,eye.z);
+    glUniform4f(cycle_,phase,temperature,pose[Flame].strength,pose[Spark].strength);
+    glUniform1i(tier_,quality);
+    glUniform2f(gas_,0,0);
+    bool blending=false;
+    for (const auto& b:meshes_) {
+        const auto& joint=pose[b.joint];
+        if (!(visible & (1u<<kBinding[b.joint].control)) || std::abs(joint.strength)<1e-5f) continue;
+        if (b.joint>=Charge) {
+            if (!blending) {
+                glEnable(GL_BLEND);
+                glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+                glDepthMask(GL_FALSE);
+                glEnable(GL_CULL_FACE);
+                glCullFace(GL_BACK);
+                blending=true;
+            }
+            glUniform2f(gas_,float(b.joint-Charge+1),joint.strength);
         } else {
-            glDrawArrays(GL_TRIANGLES, 0, mesh.count);
+            glUniform3fv(color_,1,b.albedo);
+            glUniform2f(material_,b.metal,b.rough);
         }
+        glUniformMatrix4fv(model_,1,GL_FALSE,joint.model.Ptr());
+        glBindVertexArray(b.vao);
+        glDrawElements(GL_TRIANGLES,b.count,GL_UNSIGNED_INT,nullptr);
     }
     glBindVertexArray(0);
+    if (blending) {
+        glDisable(GL_CULL_FACE);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+    }
 }
-
 } // namespace engine

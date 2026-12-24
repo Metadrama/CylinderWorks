@@ -35,9 +35,11 @@ android {
             }
         }
 
-        ndk {
-            // Focus on modern Android GPUs typical for Snapdragon-class devices.
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        // Flutter supplies its own ABI selection for split APKs.
+        if (project.findProperty("split-per-abi") != "true") {
+            ndk {
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            }
         }
     }
 

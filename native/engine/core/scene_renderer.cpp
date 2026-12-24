@@ -1,226 +1,109 @@
 #include "engine/core/scene_renderer.h"
 
-#include <cmath>
-
-#include "engine/core/log.h"
-
 namespace engine {
-
 namespace {
-constexpr const char* kTag = "SceneRenderer";
-constexpr float kMajorStep = 1.0f;
-constexpr float kMinorStep = 0.1f;
-constexpr float kPlaneExtent = 200.0f;
-
-const char* kGridVertexShaderSrc = R"(#version 300 es
-layout(location = 0) in vec3 aPosition;
-uniform mat4 uViewProj;
-uniform mat4 uModel;
-uniform float uExtent;
-out vec3 vWorldPos;
-out vec3 vLocalPos;
-void main() {
-    vec4 world = uModel * vec4(aPosition.x * uExtent, aPosition.y, aPosition.z * uExtent, 1.0);
-    vWorldPos = world.xyz;
-    vLocalPos = aPosition;
-    gl_Position = uViewProj * world;
-}
-)";
-
-const char* kGridFragmentShaderSrc = R"(#version 300 es
-precision mediump float;
-in vec3 vWorldPos;
-in vec3 vLocalPos;
-uniform vec3 uCameraPos;
-uniform float uMajorStep;
-uniform float uMinorStep;
-out vec4 fragColor;
-
-float gridLine(float coord, float stepSize) {
-    float coordScaled = coord / stepSize;
-    float derivative = fwidth(coordScaled);
-    float line = abs(fract(coordScaled - 0.5) - 0.5) / max(derivative, 0.01);
-    return 1.0 - clamp(line, 0.0, 1.0);
-}
-
-void main() {
-    float minor = max(gridLine(vWorldPos.x, uMinorStep), gridLine(vWorldPos.z, uMinorStep));
-    float major = max(gridLine(vWorldPos.x, uMajorStep), gridLine(vWorldPos.z, uMajorStep));
-
-    vec3 minorColor = vec3(0.35, 0.40, 0.55);
-    vec3 majorColor = vec3(0.70, 0.80, 1.0);
-
-    float alpha = mix(0.0, 0.25, minor);
-    alpha = mix(alpha, 0.6, major);
-
-    float fade = clamp(1.5 - length(vLocalPos.xz), 0.0, 1.0);
-    alpha *= fade;
-
-    if (alpha < 0.001) discard;
-    fragColor = vec4(mix(minorColor, majorColor, major), alpha);
-}
-)";
-
-}  // namespace
-
-SceneRenderer::SceneRenderer() = default;
+struct Inspection {
+    Vec3 target;
+    float width, height, yaw, pitch;
+};
+const Inspection views[] = {
+    {{.10f,1.10f,0}, 2.96f,4.65f,-24,7},      // cut face toward the camera
+    {{-.02f,1.92f,0}, 1.08f,1.13f,-32,2},     // plug gap, seats and piston
+    {{.04f,.19f,0}, 2.56f,2.45f,-37,10},
+    {{.29f,2.65f,0}, 1.44f,1.32f,-40,12},
+    {{.46f,.51f,-1.08f}, 2.10f,2.10f,171,7},  // gears on the rear of the case
+};
+} // namespace
 
 void SceneRenderer::Initialize() {
-    gridShader_.Destroy();
-    gridPlane_.Destroy();
-    gridShaderReady_ = false;
-
-    if (!gridShader_.Compile(kGridVertexShaderSrc, kGridFragmentShaderSrc)) {
-        ENGINE_LOGE(kTag, "Failed to compile grid shader program");
-        return;
-    }
-
-    uViewProj_ = glGetUniformLocation(gridShader_.Id(), "uViewProj");
-    uModel_ = glGetUniformLocation(gridShader_.Id(), "uModel");
-    uCameraPos_ = glGetUniformLocation(gridShader_.Id(), "uCameraPos");
-    uExtent_ = glGetUniformLocation(gridShader_.Id(), "uExtent");
-    uMajorStep_ = glGetUniformLocation(gridShader_.Id(), "uMajorStep");
-    uMinorStep_ = glGetUniformLocation(gridShader_.Id(), "uMinorStep");
-
-    gridPlane_.Initialize();
-    gridShaderReady_ = true;
+    frameMs_ = 16.67f;
+    slowFrames_ = fastFrames_ = 0;
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
 }
 
 void SceneRenderer::Destroy() {
-    gridShader_.Destroy();
-    gridPlane_.Destroy();
-    gridShaderReady_ = false;
+    engineCore_.ReleaseGraphics();
 }
 
 void SceneRenderer::SetViewSize(int width, int height) {
-    viewWidth_ = width > 0 ? width : 1;
-    viewHeight_ = height > 0 ? height : 1;
-    ApplyRenderSize();
-}
-
-void SceneRenderer::ApplyRenderSize() {
-    // The budget is expressed in *view* pixels and is recomputed whenever the
-    // view changes size, so a resize cannot leave the old scale behind.
-    const float budget = AdaptiveResolution::BudgetScale(viewWidth_, viewHeight_);
-    if (!scaleLocked_) {
-        renderScale_ = budget;
-    }
-    renderScale_ = std::clamp(renderScale_, AdaptiveResolution::kMinScale,
-                              std::min(AdaptiveResolution::kMaxScale, budget));
-    AdaptiveResolution::TargetSize(viewWidth_, viewHeight_, renderScale_, &renderWidth_, &renderHeight_);
-    camera_.SetViewport(renderWidth_, renderHeight_);
+    viewWidth_ = std::max(width,1);
+    viewHeight_ = std::max(height,1);
+    const float budget = AdaptiveResolution::BudgetScale(viewWidth_,viewHeight_);
+    SetResolutionScale(scaleLocked_ ? renderScale_ : budget - quality_*AdaptiveResolution::kScaleStep);
+    FrameModel();
 }
 
 void SceneRenderer::SetResolutionScaleLocked(bool locked) {
     scaleLocked_ = locked;
-    framesSinceAdjust_ = 0;
-    if (!locked) {
-        ApplyRenderSize();
-    }
+    slowFrames_ = fastFrames_ = 0;
 }
 
 void SceneRenderer::SetResolutionScale(float scale) {
     const float budget = AdaptiveResolution::BudgetScale(viewWidth_, viewHeight_);
-    renderScale_ = std::clamp(scale, AdaptiveResolution::kMinScale,
-                              std::min(AdaptiveResolution::kMaxScale, budget));
+    renderScale_ = std::clamp(scale, AdaptiveResolution::kMinScale, budget);
     AdaptiveResolution::TargetSize(viewWidth_, viewHeight_, renderScale_, &renderWidth_, &renderHeight_);
     camera_.SetViewport(renderWidth_, renderHeight_);
 }
 
-void SceneRenderer::Orbit(float deltaYaw, float deltaPitch) {
-    camera_.Orbit(deltaYaw, deltaPitch);
+void SceneRenderer::PrepareFrame(float deltaSeconds) {
+    // Frame pacing is a presentation signal, independent of simulated time.
+    // Ignore suspend gaps. It takes six times longer to restore detail than shed it.
+    if (scaleLocked_ || deltaSeconds <= 0 || deltaSeconds > .25f) return;
+    using AR = AdaptiveResolution;
+    frameMs_ += .08f*(std::min(deltaSeconds*1000.f,66.f)-frameMs_);
+    slowFrames_ = frameMs_ > AR::kHighFrameMs ? slowFrames_+1 : 0;
+    fastFrames_ = frameMs_ < AR::kLowFrameMs ? fastFrames_+1 : 0;
+    if (slowFrames_ >= AR::kFramesBetweenAdjust) {
+        quality_ = std::min(quality_+1,2);
+    } else if (fastFrames_ >= 6*AR::kFramesBetweenAdjust) {
+        const float budget = AR::BudgetScale(viewWidth_,viewHeight_);
+        if (renderScale_ >= budget - quality_*AR::kScaleStep - .001f)
+            quality_ = std::max(quality_-1,0);
+    } else return;
+    slowFrames_ = fastFrames_ = 0;
+    SetResolutionScale(AR::GovernScale(renderScale_,frameMs_));
 }
 
-void SceneRenderer::Pan(float deltaX, float deltaY) {
-    camera_.Pan(deltaX, deltaY);
+void SceneRenderer::Orbit(float dx, float dy) {
+    preset_ = -1;
+    camera_.Orbit(dx,dy);
 }
-
-void SceneRenderer::Zoom(float deltaScale) {
-    camera_.Zoom(deltaScale);
+void SceneRenderer::Pan(float dx, float dy) {
+    preset_ = -1;
+    camera_.Pan(dx,dy);
 }
-
-void SceneRenderer::ResetCamera() {
-    camera_.Reset();
-    camera_.SetViewport(renderWidth_, renderHeight_);
+void SceneRenderer::Zoom(float delta) {
+    preset_ = -1;
+    camera_.Zoom(delta);
+}
+void SceneRenderer::SetCameraPreset(int preset) {
+    if (preset < 0 || preset >= static_cast<int>(std::size(views))) return;
+    preset_ = preset;
     FrameModel();
 }
-
 void SceneRenderer::FrameModel() {
-    Vec3 mn, mx;
-    if (!engineCore_.RestBounds(&mn, &mx)) {
-        return;
-    }
-    const Vec3 center{(mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f, (mn.z + mx.z) * 0.5f};
-    const float dx = mx.x - mn.x, dy = mx.y - mn.y, dz = mx.z - mn.z;
-    const float radius = 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz);
-    camera_.SetViewport(renderWidth_, renderHeight_);
-    camera_.Frame(center, radius);
+    if (preset_ < 0) return;
+    const auto& v = views[preset_];
+    const Vec3 offset{engineCore_.PlaneOffsetX(),0,engineCore_.PlaneOffsetZ()};
+    camera_.Frame(v.target+offset,v.width,v.height,Radians(v.yaw),Radians(v.pitch));
 }
-
 void SceneRenderer::MoveAssemblyByScreenDelta(float dx, float dy) {
-    // Screen-space drag (pixels, y down) -> a point on the ground plane.
-    // The camera's right vector is the X axis of its basis; the ground
-    // forward vector is right x up. Scale by the camera distance so the
-    // assembly tracks the cursor at roughly one pixel per pixel.
-    const float yaw = camera_.Yaw();
-    const float sinYaw = std::sin(yaw);
-    const float cosYaw = std::cos(yaw);
-    // world right = (cos yaw, 0, -sin yaw); world "toward camera" on ground =
-    // (sin yaw, 0, cos yaw). Dragging down (dy > 0) pushes the object away.
-    const float stride = 0.004f * camera_.Distance();
-    const float moveX = (dx * cosYaw - dy * sinYaw) * stride;
-    const float moveZ = (-dx * sinYaw - dy * cosYaw) * stride;
-    engineCore_.SetPlaneOffset(engineCore_.PlaneOffsetX() + moveX,
-                               engineCore_.PlaneOffsetZ() + moveZ);
+    preset_ = -1;
+    const float s = std::sin(camera_.Yaw()), c = std::cos(camera_.Yaw());
+    const float stride = .004f * camera_.Distance();
+    engineCore_.SetPlaneOffset(engineCore_.PlaneOffsetX()+(dx*c-dy*s)*stride,
+                               engineCore_.PlaneOffsetZ()-(dx*s+dy*c)*stride);
 }
 
 void SceneRenderer::Render(float deltaSeconds) {
-    // The governor only runs on the unscaled path: a caller that pinned the
-    // scale asked for exact pixels, not for automatic adjustment.
-    if (!scaleLocked_ && framesSinceAdjust_ >= AdaptiveResolution::kFramesBetweenAdjust) {
-        const float before = renderScale_;
-        renderScale_ = AdaptiveResolution::GovernScale(renderScale_, deltaSeconds * 1000.0f);
-        if (renderScale_ != before) {
-            framesSinceAdjust_ = 0;
-            ApplyRenderSize();
-        }
-    } else {
-        framesSinceAdjust_++;
-    }
-
-    // Always size the viewport to the render target, even when the surface
-    // changed size mid-frame.
-    glViewport(0, 0, renderWidth_, renderHeight_);
-    glEnable(GL_DEPTH_TEST);
-    glClearColor(0.08f, 0.10f, 0.14f, 1.0f);
+    glViewport(0,0,renderWidth_,renderHeight_);
+    glClearColor(.031f,.051f,.075f,1.f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-    const Mat4 model = Mat4::Identity();
-    const Mat4 view = camera_.ViewMatrix();
-    const Mat4 proj = camera_.ProjectionMatrix();
-    const Mat4 viewProj = Multiply(proj, view);
-
-    if (gridShaderReady_) {
-        glUseProgram(gridShader_.Id());
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glDepthMask(GL_FALSE);  // Grid doesn't block depth
-
-        glUniformMatrix4fv(uViewProj_, 1, GL_FALSE, viewProj.Ptr());
-        glUniformMatrix4fv(uModel_, 1, GL_FALSE, model.Ptr());
-        const Vec3 eye = camera_.EyePosition();
-        glUniform3f(uCameraPos_, eye.x, eye.y, eye.z);
-        glUniform1f(uExtent_, kPlaneExtent);
-        glUniform1f(uMajorStep_, kMajorStep);
-        glUniform1f(uMinorStep_, kMinorStep);
-        gridPlane_.Draw();
-
-        glDepthMask(GL_TRUE);
-        glDisable(GL_BLEND);
-    }
-
+    const Mat4 vp = Multiply(camera_.ProjectionMatrix(),camera_.ViewMatrix());
     engineCore_.Update(deltaSeconds);
-    engineCore_.Render(viewProj, camera_.EyePosition());
+    engineCore_.Render(vp,camera_.EyePosition(),quality_);
 }
-
-}  // namespace engine
+} // namespace engine

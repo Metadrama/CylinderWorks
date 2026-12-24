@@ -1,0 +1,72 @@
+CYLINDERWORKS     |     OHV SINGLE     |     SECTION STUDY 01
+
+Open CylinderWorks-Cutaway.webp to see a slowed firing cycle with instruments.
+CylinderWorks-Cutaway.png is a still plate with head and rear gear views.
+CylinderWorks-Cutaway.glb is an animated glTF in metres, Y up. Import it in
+Blender at 24 fps or play the sole animation in a local glTF viewer. The
+six-second clip advances 120 crank degrees per playback second, not real time.
+At 0 s the piston is at exchange TDC; intake peaks at 0.854 s. Firing TDC
+is at 3 s; exhaust peaks at 5.146 s. Cyan = intake, red = exhaust; orange
+faces are cut material. The CSV uses 1 degree intervals, including both ends.
+
+PROVENANCE AND LIMITS
+
+The model uses the project's triangulated SolidWorks-derived GLBs, not native
+solids or mates. The CAD crankpin axis is 40.00 mm off the main axis, and
+the rod bore centres are 120.40 mm apart. The nominal 60 mm bore is inferred
+from the piston. That makes 80.00 mm stroke and 226.195 cc displacement,
+not the 79.56 mm and 224.951 cc implied by the v0.2 APK constants. No shipped
+app code or original mesh has been replaced. The study is not drop-in data
+for v0.2: the mobile loader does not play glTF animation or node transforms.
+
+The original crank, rod, split cap, piston, pin, 16/32 gears, rocker, combined
+follower/pushrod and valve/retainer meshes were re-registered and recoloured.
+The neutral train is repeated at z = +/-15 mm, rather than adding lift to a
+second valve captured about 6 mm open. The rocker pivots about (40,300) mm,
+not the centre of its larger offset collar. Intake is assigned to +Z. The
+crank and cam axes are 97 mm apart. The auxiliary propeller was omitted.
+
+The housing, liner, fins, head, ports, stepped sections, seats, guides, plug,
+coils, rings, supports, shortened shafts and cam profiles are new designs.
+The original lobe radial rise of about 5 mm is NOT the solver's valve lift:
+there is a rocker between them. The replacement flat-tappet cams target
+3.05 mm follower travel at 5 mm valve lift. The rocker angle is solved from
+the CAD valve-side pad. Pushrod travel is an approximation, not a contact
+solution at its tip. Springs shorten by axial scaling. This is a section
+for teaching, not a manufacturable assembly or a complete lubrication,
+fastener, starter, external load or bearing design.
+
+8.5:1 is an assumption. The ideal 30.159 cc clearance budget includes two
+new head pockets, a nominal piston bevel, discs and a plug allowance. It is
+not a measured CAD chamber or a fluid-volume integral of the cut mesh.
+The CSV pressure and instantaneous RPM come from one running cycle after
+15 s at a 1200 RPM target. A study-only compile of the v0.2 single-zone
+solver substitutes the fitted geometry. Output is interpolated by angle
+from 0.5 ms samples, not measured on a real engine. Spark is scheduled at
+345 degrees; a positive change in the fire counter was observed at 354.1
+degrees. The illustrative glow uses that event and pressure, not a spatial
+flame calculation. It is a baked clip, not live fault-responsive ignition.
+
+check.py re-reads the exported GLB and CSV. It checks closure, pin centres,
+rocker pad/stem heights and cam/follower support at all 721 keys. The minimum
+axial gap of the valve face above the piston crown is 6.37 mm in this study.
+This does not establish lash, temperature effects or whole-engine freedom
+from collision. The source meshes could not be treated as watertight solids
+for a comprehensive interference test. Tessellation and fitted dimensions
+limit precision even where numerical residuals are very small.
+
+REBUILD FROM THE CylinderWorks DIRECTORY
+Linux, Python 3.12, g++ with OpenMP, DejaVu fonts. Keep the original assets
+and scripts/bake_assembly.py in place. Output files go one level above the app.
+
+python3 -m pip install --target /tmp/cw-cad-py numpy==2.2.6 pillow==13.0.0 manifold3d==4.0.0
+export PYTHONPATH=/tmp/cw-cad-py OPENBLAS_NUM_THREADS=1
+python3 scripts/study/model.py
+python3 scripts/study/check.py
+mkdir -p /tmp/cw-views
+render() { python3 scripts/study/render.py ../CylinderWorks-Cutaway.glb -o /tmp/cw-views/"$1".png --ss 2 --exposure -.22 "${@:2}"; }
+render main --camera -.43 .24 1 --target .01 .109 0 --frame-height .45 --width 480 --height 800 --frames 144 --fps 24 --samples 5
+render hero --camera -.43 .24 1 --target .01 .109 0 --frame-height .45 --width 960 --height 1600 --time .666666667 --samples 24
+render head --camera -1 .15 .56 --target .017 .24 0 --frame-height .173 --width 900 --height 800 --time .854 --samples 24
+render gears --camera .45 .31 -1 --target .035 .051 -.08 --frame-height .224 --width 900 --height 800 --time .854 --samples 24
+python3 scripts/study/preview.py /tmp/cw-views

@@ -44,7 +44,15 @@ class MainActivity : FlutterActivity() {
 				when (call.method) {
 					"setRpm" -> {
 						val rpm = (call.argument<Number>("rpm") ?: 0).toFloat()
-						controller.setRpm(rpm)
+						controller.setRpm(rpm, call.argument<Boolean>("activeOnly") ?: false)
+						result.success(controller.controls())
+					}
+					"setFault" -> {
+						controller.setFault((call.argument<Number>("fault") ?: 0).toInt())
+						result.success(controller.controls())
+					}
+					"resetCold" -> {
+						controller.resetCold()
 						result.success(controller.controls())
 					}
 					"setPaused" -> {
@@ -52,8 +60,16 @@ class MainActivity : FlutterActivity() {
 						controller.setPaused(paused)
 						result.success(controller.controls())
 					}
+					"setTimeScale" -> {
+						controller.setTimeScale((call.argument<Number>("scale") ?: 1.0).toFloat())
+						result.success(controller.controls())
+					}
+					"setCameraPreset" -> {
+						controller.setCameraPreset((call.argument<Number>("preset") ?: 0).toInt())
+						result.success(controller.controls())
+					}
 					"setPartVisible" -> {
-						val part = (call.argument<Number>("part") ?: 0).toInt()
+						val part = (call.argument<Number>("part") ?: -1).toInt()
 						val visible = call.argument<Boolean>("visible") ?: true
 						controller.setPartVisible(part, visible)
 						result.success(controller.controls())

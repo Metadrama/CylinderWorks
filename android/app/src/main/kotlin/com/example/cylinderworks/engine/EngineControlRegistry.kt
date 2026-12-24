@@ -10,8 +10,12 @@ import kotlin.concurrent.withLock
 object EngineControlRegistry {
 
     interface Controller {
-        fun setRpm(rpm: Float)
+        fun setRpm(rpm: Float, activeOnly: Boolean)
+        fun setFault(fault: Int)
+        fun resetCold()
         fun setPaused(paused: Boolean)
+        fun setTimeScale(scale: Float)
+        fun setCameraPreset(preset: Int)
         fun setPartVisible(part: Int, visible: Boolean)
         fun setAngleDegrees(degrees: Float)
         fun controls(): Map<String, Any?>

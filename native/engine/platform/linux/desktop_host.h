@@ -23,7 +23,8 @@ int64_t cw_desktop_host_create(FlEngine* engine, const char* assets_dir);
 // and destroys the GL context. Safe to call once, during shutdown.
 void cw_desktop_host_destroy(void);
 
-// The current frame may be drawn on any thread; the host serialises access.
+// Any thread may copy the current frame. The pointer is valid until the next
+// call on that thread or until that thread exits.
 const uint8_t* cw_desktop_host_copy_pixels(uint32_t* width, uint32_t* height);
 
 #ifdef __cplusplus

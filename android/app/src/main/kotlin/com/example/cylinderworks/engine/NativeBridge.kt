@@ -19,16 +19,14 @@ object NativeBridge {
     external fun nativeSetPreferredFps(handle: Long, fps: Int)
     external fun nativeGetDiagnostics(handle: Long): Map<String, Any?>?
 
-    external fun nativeLoadCrankshaft(handle: Long, buffer: java.nio.ByteBuffer, size: Int): Boolean
-    external fun nativeLoadPiston(handle: Long, buffer: java.nio.ByteBuffer, size: Int): Boolean
-    external fun nativeLoadConnectingRod(handle: Long, buffer: java.nio.ByteBuffer, size: Int): Boolean
     external fun nativeLoadStaticAssembly(handle: Long, buffer: java.nio.ByteBuffer, size: Int): Boolean
-    external fun nativeLoadWristPin(handle: Long, buffer: java.nio.ByteBuffer, size: Int): Boolean
-    external fun nativeLoadDrivingGear(handle: Long, buffer: java.nio.ByteBuffer, size: Int): Boolean
-    external fun nativeLoadCamTrain(handle: Long, buffer: java.nio.ByteBuffer, size: Int): Boolean
 
     // Interactive evaluation controls.
-    external fun nativeSetRpm(handle: Long, rpm: Float)
+    external fun nativeSetTimeScale(handle: Long, scale: Float)
+    external fun nativeSetCameraPreset(handle: Long, preset: Int)
+    external fun nativeSetRpm(handle: Long, rpm: Float, activeOnly: Boolean)
+    external fun nativeSetFault(handle: Long, fault: Int)
+    external fun nativeResetCold(handle: Long)
     external fun nativeSetPaused(handle: Long, paused: Boolean)
     external fun nativeSetPartVisible(handle: Long, part: Int, visible: Boolean)
     external fun nativeSetAngleDegrees(handle: Long, degrees: Float)

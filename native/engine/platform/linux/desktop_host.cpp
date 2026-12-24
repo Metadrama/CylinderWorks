@@ -105,14 +105,19 @@ struct OffscreenGl {
 
 // --- Flutter pixel-buffer texture ------------------------------------------
 
-// State shared with the texture's copy_pixels callback. It lives on the render
-// thread, so the host only ever touches it through a mutex.
-struct TextureState {
-    std::mutex mutex;
+struct PixelFrame {
     std::vector<uint8_t> pixels;
     uint32_t width{0};
     uint32_t height{0};
-    bool hasFrame{false};
+};
+
+// Flutter uploads the pointer *after* copy_pixels returns. Keep that frame
+// untouched until the next callback, even if the producer resizes meanwhile.
+struct TextureState {
+    std::mutex mutex;
+    PixelFrame pending;
+    PixelFrame displayed;
+    bool hasPending{false};
 };
 
 #define CW_TYPE_PIXEL_TEXTURE (cw_pixel_texture_get_type())
@@ -127,25 +132,32 @@ G_DEFINE_TYPE(CwPixelTexture, cw_pixel_texture, fl_pixel_buffer_texture_get_type
 
 static gboolean cw_pixel_texture_copy_pixels(FlPixelBufferTexture* texture, const uint8_t** out_buffer,
                                              uint32_t* out_width, uint32_t* out_height, GError** error) {
-    auto* self = CW_PIXEL_TEXTURE(texture);
-    if (!self->state) {
-        return FALSE;
+    auto& state = *CW_PIXEL_TEXTURE(texture)->state;
+    std::lock_guard<std::mutex> lock(state.mutex);
+    if (state.hasPending) {
+        std::swap(state.pending, state.displayed);
+        state.hasPending = false;
     }
-    std::lock_guard<std::mutex> lock(self->state->mutex);
-    if (!self->state->hasFrame || self->state->pixels.empty()) {
-        return FALSE;
-    }
-    *out_buffer = self->state->pixels.data();
-    *out_width = self->state->width;
-    *out_height = self->state->height;
+    if (state.displayed.pixels.empty()) return FALSE;
+    *out_buffer = state.displayed.pixels.data();
+    *out_width = state.displayed.width;
+    *out_height = state.displayed.height;
     return TRUE;
 }
 
+static void cw_pixel_texture_finalize(GObject* object) {
+    delete CW_PIXEL_TEXTURE(object)->state;
+    G_OBJECT_CLASS(cw_pixel_texture_parent_class)->finalize(object);
+}
+
 static void cw_pixel_texture_class_init(CwPixelTextureClass* klass) {
+    G_OBJECT_CLASS(klass)->finalize = cw_pixel_texture_finalize;
     FL_PIXEL_BUFFER_TEXTURE_CLASS(klass)->copy_pixels = cw_pixel_texture_copy_pixels;
 }
 
-static void cw_pixel_texture_init(CwPixelTexture* /*self*/) {}
+static void cw_pixel_texture_init(CwPixelTexture* self) {
+    self->state = new TextureState();
+}
 
 // --- Host ------------------------------------------------------------------
 
@@ -157,7 +169,7 @@ struct DesktopHost {
     CwPixelTexture* texture{nullptr};
     FlMethodChannel* controlsChannel{nullptr};
     FlMethodChannel* diagnosticsChannel{nullptr};
-    TextureState textureState;
+    std::vector<uint8_t> readback;
 
     OffscreenGl gl;
     SceneRenderer scene;
@@ -169,7 +181,6 @@ struct DesktopHost {
     int fboHeight{0};
 
     std::string assetsDir;
-    bool engineAssetsLoading{false};
 
     // Timing / diagnostics.
     std::chrono::steady_clock::time_point lastFrame{};
@@ -200,6 +211,7 @@ struct DesktopHost {
     float targetFps{60.0f};
 };
 
+std::mutex g_hostMutex;
 DesktopHost* g_host = nullptr;
 
 void Log(const char* fmt, ...) {
@@ -211,49 +223,16 @@ void Log(const char* fmt, ...) {
     va_end(args);
 }
 
-bool LoadGlb(const std::string& path, bool (*loader)(void*, const void*, size_t), void* ctx) {
-    gchar* contents = nullptr;
+void LoadCutaway(DesktopHost* host) {
+    const std::string path = host->assetsDir + "/assets/3d/cutaway.glb";
+    g_autofree gchar* contents = nullptr;
     gsize length = 0;
-    if (!g_file_get_contents(path.c_str(), &contents, &length, nullptr) || !contents || length == 0) {
-        if (contents) g_free(contents);
-        Log("could not read asset %s", path.c_str());
-        return false;
+    if (!g_file_get_contents(path.c_str(), &contents, &length, nullptr) || !length ||
+        !host->scene.Core().LoadStaticAssembly(contents, length)) {
+        Log("could not load asset %s", path.c_str());
+        return;
     }
-    const bool ok = loader(ctx, contents, static_cast<size_t>(length));
-    g_free(contents);
-    return ok;
-}
-
-bool LoadEngineAssets(DesktopHost* host) {
-    if (host->engineAssetsLoading) {
-        return true;
-    }
-    host->engineAssetsLoading = true;
-    const std::string dir = host->assetsDir + "/assets/3d/";
-    bool any = false;
-    any |= LoadGlb(dir + "crankshaft.glb",
-                   [](void* c, const void* d, size_t s) { return static_cast<SceneRenderer*>(c)->Core().LoadCrankshaft(d, s); },
-                   &host->scene);
-    any |= LoadGlb(dir + "connecting_rod.glb",
-                   [](void* c, const void* d, size_t s) { return static_cast<SceneRenderer*>(c)->Core().LoadConnectingRod(d, s); },
-                   &host->scene);
-    any |= LoadGlb(dir + "piston.glb",
-                   [](void* c, const void* d, size_t s) { return static_cast<SceneRenderer*>(c)->Core().LoadPiston(d, s); },
-                   &host->scene);
-    any |= LoadGlb(dir + "asm_static.glb",
-                   [](void* c, const void* d, size_t s) { return static_cast<SceneRenderer*>(c)->Core().LoadStaticAssembly(d, s); },
-                   &host->scene);
-    any |= LoadGlb(dir + "asm_wrist_pin.glb",
-                   [](void* c, const void* d, size_t s) { return static_cast<SceneRenderer*>(c)->Core().LoadWristPin(d, s); },
-                   &host->scene);
-    any |= LoadGlb(dir + "asm_driving_gear.glb",
-                   [](void* c, const void* d, size_t s) { return static_cast<SceneRenderer*>(c)->Core().LoadDrivingGear(d, s); },
-                   &host->scene);
-    any |= LoadGlb(dir + "asm_cam_train.glb",
-                   [](void* c, const void* d, size_t s) { return static_cast<SceneRenderer*>(c)->Core().LoadCamTrain(d, s); },
-                   &host->scene);
-    Log("engine assets loaded=%s from %s", any ? "yes" : "no", dir.c_str());
-    return any;
+    host->scene.FrameModel();
 }
 
 void DestroyFbo(DesktopHost* host) {
@@ -311,6 +290,7 @@ bool EnsureFbo(DesktopHost* host, int width, int height) {
 }
 
 void RenderOneFrame(DesktopHost* host) {
+    std::unique_lock<std::mutex> sceneLock(host->sceneMutex);
     if (!host->glReady) {
         return;
     }
@@ -326,11 +306,11 @@ void RenderOneFrame(DesktopHost* host) {
     }
     host->lastFrame = now;
     host->hasLastFrame = true;
-    host->frameCount++;
 
     if (host->scene.ViewWidth() != host->viewWidth || host->scene.ViewHeight() != host->viewHeight) {
         host->scene.SetViewSize(host->viewWidth, host->viewHeight);
     }
+    host->scene.PrepareFrame(deltaSeconds);
     const int rw = host->scene.RenderWidth();
     const int rh = host->scene.RenderHeight();
     if (!EnsureFbo(host, rw, rh)) {
@@ -339,24 +319,29 @@ void RenderOneFrame(DesktopHost* host) {
 
     glBindFramebuffer(GL_FRAMEBUFFER, host->fbo);
     host->scene.Render(deltaSeconds);
+    ++host->frameCount;
+    sceneLock.unlock();  // Pixel readback and Flutter notification don't need the scene.
 
     // Read back the rendered frame in RGBA. glReadPixels origin is bottom-left;
     // Flutter expects top-left, so rows are flipped while copying.
-    std::vector<uint8_t> raw(static_cast<size_t>(rw) * static_cast<size_t>(rh) * 4);
+    auto& raw = host->readback;
+    const size_t rowBytes = static_cast<size_t>(rw) * 4;
+    raw.resize(rowBytes * rh);
     glReadPixels(0, 0, rw, rh, GL_RGBA, GL_UNSIGNED_BYTE, raw.data());
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
     {
-        std::lock_guard<std::mutex> lock(host->textureState.mutex);
-        host->textureState.pixels.resize(raw.size());
-        const size_t rowBytes = static_cast<size_t>(rw) * 4;
+        auto& state = *host->texture->state;
+        std::lock_guard<std::mutex> lock(state.mutex);
+        auto& frame = state.pending;
+        frame.pixels.resize(raw.size());
         for (int y = 0; y < rh; ++y) {
-            std::memcpy(host->textureState.pixels.data() + static_cast<size_t>(y) * rowBytes,
-                        raw.data() + static_cast<size_t>(rh - 1 - y) * rowBytes, rowBytes);
+            std::memcpy(frame.pixels.data() + y * rowBytes,
+                        raw.data() + (rh - 1 - y) * rowBytes, rowBytes);
         }
-        host->textureState.width = static_cast<uint32_t>(rw);
-        host->textureState.height = static_cast<uint32_t>(rh);
-        host->textureState.hasFrame = true;
+        frame.width = static_cast<uint32_t>(rw);
+        frame.height = static_cast<uint32_t>(rh);
+        state.hasPending = true;
     }
 
     if (host->texture && host->textures) {
@@ -371,6 +356,7 @@ void RenderLoop(DesktopHost* host) {
         Log("render thread could not make the GL context current");
         return;
     }
+    std::unique_lock<std::mutex> initLock(host->sceneMutex);
     const char* renderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
     const char* vendor = reinterpret_cast<const char*>(glGetString(GL_VENDOR));
     const char* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
@@ -381,20 +367,22 @@ void RenderLoop(DesktopHost* host) {
 
     host->scene.Initialize();
     host->scene.SetViewSize(host->viewWidth, host->viewHeight);
-    LoadEngineAssets(host);
-    host->scene.FrameModel();
+    LoadCutaway(host);
     host->glReady = true;
+    initLock.unlock();
 
+    const auto interval = std::chrono::duration<double>(1.0 / std::max(1.0f, host->targetFps));
+    std::unique_lock<std::mutex> lock(host->renderThreadMutex);
     while (host->running) {
-        {
-            std::lock_guard<std::mutex> lock(host->sceneMutex);
-            RenderOneFrame(host);
-        }
-        const auto frameMs = std::chrono::milliseconds(
-            static_cast<int>(1000.0f / std::max(1.0f, host->targetFps)));
-        std::unique_lock<std::mutex> lock(host->renderThreadMutex);
-        host->renderThreadCv.wait_for(lock, frameMs, [host] { return !host->running; });
+        const auto deadline = std::chrono::steady_clock::now() + interval;
+        lock.unlock();
+        RenderOneFrame(host);
+        lock.lock();
+        host->renderThreadCv.wait_until(lock, deadline, [host] { return !host->running; });
     }
+    lock.unlock();
+    initLock.lock();
+    host->glReady = false;
     DestroyFbo(host);
     host->scene.Destroy();
     eglMakeCurrent(host->gl.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
@@ -405,12 +393,34 @@ void RenderLoop(DesktopHost* host) {
 FlValue* BuildControls(const DesktopHost* host) {
     // Mirrors EngineControlsState in lib/ui/engine_controls.dart.
     auto* map = fl_value_new_map();
-    auto& scene = const_cast<DesktopHost*>(host)->scene;
-    const auto& core = scene.Core();
+    const auto& core = host->scene.Core();
+    const auto& telemetry = core.Telemetry();
+    fl_value_set_string_take(map, "timeScale", fl_value_new_float(core.TimeScale()));
+    fl_value_set_string_take(map, "cameraPreset", fl_value_new_int(host->scene.CameraPreset()));
+    fl_value_set_string_take(map, "quality", fl_value_new_int(host->scene.Quality()));
+    fl_value_set_string_take(map, "temperatureK", fl_value_new_float(telemetry.temperatureK));
+    fl_value_set_string_take(map, "volumeCc", fl_value_new_float(telemetry.volumeCc));
+    fl_value_set_string_take(map, "intakeMm", fl_value_new_float(telemetry.intakeMm));
+    fl_value_set_string_take(map, "exhaustMm", fl_value_new_float(telemetry.exhaustMm));
+    fl_value_set_string_take(map, "traceReady", fl_value_new_bool(telemetry.traceReady));
+    if (telemetry.traceReady) {
+        const auto& trace = telemetry.pressureTrace;
+        fl_value_set_string_take(map, "pressureTrace", fl_value_new_float_list(trace.data(), trace.size()));
+    }
+    fl_value_set_string_take(map, "resolutionScaleLocked", fl_value_new_bool(host->scene.ResolutionScaleLocked()));
+    fl_value_set_string_take(map, "busVolts", fl_value_new_float(telemetry.busVolts));
+    fl_value_set_string_take(map, "currentAmps", fl_value_new_float(telemetry.currentAmps));
+    fl_value_set_string_take(map, "pressureBar", fl_value_new_float(telemetry.pressureBar));
+    fl_value_set_string_take(map, "meanRpm", fl_value_new_float(telemetry.meanRpm));
+    fl_value_set_string_take(map, "peakBar", fl_value_new_float(telemetry.peakBar));
+    fl_value_set_string_take(map, "fault", fl_value_new_int(telemetry.fault));
+    fl_value_set_string_take(map, "fires", fl_value_new_int(telemetry.fires));
+    fl_value_set_string_take(map, "misses", fl_value_new_int(telemetry.misses));
+    fl_value_set_string_take(map, "reason", fl_value_new_int(telemetry.reason));
     fl_value_set_string_take(map, "rpm", fl_value_new_float(core.Rpm()));
     fl_value_set_string_take(map, "paused", fl_value_new_bool(core.Paused()));
     int mask = 0;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < EngineCore::kPartCount; ++i) {
         if (core.PartVisible(i)) mask |= (1 << i);
     }
     fl_value_set_string_take(map, "visibleMask", fl_value_new_int(mask));
@@ -428,8 +438,8 @@ FlValue* BuildDiagnostics(const DesktopHost* host) {
     fl_value_set_string_take(map, "frameTimeMs", fl_value_new_float(host->frameTimeMs));
     fl_value_set_string_take(map, "surfaceWidth", fl_value_new_int(host->viewWidth));
     fl_value_set_string_take(map, "surfaceHeight", fl_value_new_int(host->viewHeight));
-    fl_value_set_string_take(map, "renderWidth", fl_value_new_int(host->scene.RenderWidth()));
-    fl_value_set_string_take(map, "renderHeight", fl_value_new_int(host->scene.RenderHeight()));
+    fl_value_set_string_take(map, "renderWidth", fl_value_new_int(host->fboWidth));
+    fl_value_set_string_take(map, "renderHeight", fl_value_new_int(host->fboHeight));
     fl_value_set_string_take(map, "renderScale", fl_value_new_float(host->scene.RenderScale()));
     fl_value_set_string_take(map, "frameCount", fl_value_new_int(host->frameCount));
     fl_value_set_string_take(map, "eglReady", fl_value_new_bool(host->glReady));
@@ -462,8 +472,9 @@ bool ArgBool(FlValue* args, const char* key, bool fallback) {
 }
 
 void Respond(FlMethodCall* call, FlValue* result) {
+    g_autoptr(FlValue) value = result;
     g_autoptr(FlMethodResponse) response =
-        FL_METHOD_RESPONSE(fl_method_success_response_new(result));
+        FL_METHOD_RESPONSE(fl_method_success_response_new(value));
     g_autoptr(GError) error = nullptr;
     if (!fl_method_call_respond(call, response, &error)) {
         Log("failed to send response: %s", error ? error->message : "unknown");
@@ -474,6 +485,7 @@ void ControlsHandler(FlMethodChannel* /*channel*/, FlMethodCall* call, gpointer 
     auto* host = static_cast<DesktopHost*>(user_data);
     const gchar* method = fl_method_call_get_name(call);
     FlValue* args = fl_method_call_get_args(call);
+    std::lock_guard<std::mutex> lock(host->sceneMutex);
     auto& scene = host->scene;
     auto& core = scene.Core();
 
@@ -481,8 +493,22 @@ void ControlsHandler(FlMethodChannel* /*channel*/, FlMethodCall* call, gpointer 
         Respond(call, BuildControls(host));
         return;
     }
+    if (g_strcmp0(method, "setFault") == 0) {
+        core.SetFault(static_cast<int>(ArgDouble(args, "fault", 0.0)));
+        Respond(call, BuildControls(host));
+        return;
+    }
+    if (g_strcmp0(method, "resetCold") == 0) {
+        core.ResetCold();
+        Respond(call, BuildControls(host));
+        return;
+    }
     if (g_strcmp0(method, "setRpm") == 0) {
-        core.SetRpm(static_cast<float>(ArgDouble(args, "rpm", 0.0)));
+        const auto state = core.State();
+        if (!ArgBool(args, "activeOnly", false) || state == RunState::Cranking ||
+            state == RunState::Running || state == RunState::Catching) {
+            core.SetRpm(static_cast<float>(ArgDouble(args, "rpm", 0.0)));
+        }
         Respond(call, BuildControls(host));
         return;
     }
@@ -491,14 +517,26 @@ void ControlsHandler(FlMethodChannel* /*channel*/, FlMethodCall* call, gpointer 
         Respond(call, BuildControls(host));
         return;
     }
+    if (g_strcmp0(method, "setTimeScale") == 0) {
+        core.SetTimeScale(static_cast<float>(ArgDouble(args, "scale", 1.0)));
+        Respond(call, BuildControls(host));
+        return;
+    }
+    if (g_strcmp0(method, "setCameraPreset") == 0) {
+        scene.SetCameraPreset(static_cast<int>(ArgDouble(args, "preset", 0.0)));
+        Respond(call, BuildControls(host));
+        return;
+    }
     if (g_strcmp0(method, "setPartVisible") == 0) {
-        const int part = static_cast<int>(ArgDouble(args, "part", 0.0));
-        core.SetPartVisible(part, ArgBool(args, "visible", true));
+        const int part = static_cast<int>(ArgDouble(args, "part", -1.0));
+        if (part >= 0 && part < EngineCore::kPartCount) {
+            core.SetPartVisible(part, ArgBool(args, "visible", true));
+        }
         Respond(call, BuildControls(host));
         return;
     }
     if (g_strcmp0(method, "setAngleDegrees") == 0) {
-        core.SetAngleDegrees(static_cast<float>(ArgDouble(args, "degrees", 0.0)));
+        if (core.Paused()) core.SetAngleDegrees(static_cast<float>(ArgDouble(args, "degrees", 0.0)));
         Respond(call, BuildControls(host));
         return;
     }
@@ -541,9 +579,9 @@ void ControlsHandler(FlMethodChannel* /*channel*/, FlMethodCall* call, gpointer 
         const int w = static_cast<int>(ArgDouble(args, "width", host->viewWidth));
         const int h = static_cast<int>(ArgDouble(args, "height", host->viewHeight));
         if (w > 0 && h > 0) {
+            // Apply once on the GL thread, before the next PrepareFrame.
             host->viewWidth = w;
             host->viewHeight = h;
-            scene.SetViewSize(w, h);
         }
         Respond(call, BuildControls(host));
         return;
@@ -576,6 +614,7 @@ void DiagnosticsHandler(FlMethodChannel* /*channel*/, FlMethodCall* call, gpoint
     auto* host = static_cast<DesktopHost*>(user_data);
     const gchar* method = fl_method_call_get_name(call);
     if (g_strcmp0(method, "getSnapshot") == 0) {
+        std::lock_guard<std::mutex> lock(host->sceneMutex);
         Respond(call, BuildDiagnostics(host));
         return;
     }
@@ -594,6 +633,7 @@ void DiagnosticsHandler(FlMethodChannel* /*channel*/, FlMethodCall* call, gpoint
 extern "C" {
 
 int64_t cw_desktop_host_create(FlEngine* engine, const char* assets_dir) {
+    std::lock_guard<std::mutex> hostLock(g_hostMutex);
     if (g_host) {
         return g_host->texture ? fl_texture_get_id(FL_TEXTURE(g_host->texture)) : 0;
     }
@@ -612,9 +652,12 @@ int64_t cw_desktop_host_create(FlEngine* engine, const char* assets_dir) {
     }
 
     host->texture = CW_PIXEL_TEXTURE(g_object_new(CW_TYPE_PIXEL_TEXTURE, nullptr));
-    host->texture->state = &host->textureState;
     if (!fl_texture_registrar_register_texture(host->textures, FL_TEXTURE(host->texture))) {
         Log("could not register the pixel buffer texture");
+        g_object_unref(host->texture);
+        host->gl.Destroy();
+        delete host;
+        return 0;
     }
     const int64_t textureId = fl_texture_get_id(FL_TEXTURE(host->texture));
 
@@ -634,24 +677,26 @@ int64_t cw_desktop_host_create(FlEngine* engine, const char* assets_dir) {
 }
 
 void cw_desktop_host_destroy(void) {
-    if (!g_host) {
-        return;
+    DesktopHost* host;
+    {
+        std::lock_guard<std::mutex> hostLock(g_hostMutex);
+        host = g_host;
+        g_host = nullptr;
     }
-    DesktopHost* host = g_host;
-    g_host = nullptr;
-
-    if (host->running) {
+    if (!host) return;
+    {
+        std::lock_guard<std::mutex> lock(host->renderThreadMutex);
         host->running = false;
-        host->renderThreadCv.notify_all();
-        if (host->renderThread.joinable()) {
-            host->renderThread.join();
-        }
     }
+    host->renderThreadCv.notify_one();
+    if (host->renderThread.joinable()) host->renderThread.join();
     if (host->controlsChannel) {
+        fl_method_channel_set_method_call_handler(host->controlsChannel, nullptr, nullptr, nullptr);
         g_object_unref(host->controlsChannel);
         host->controlsChannel = nullptr;
     }
     if (host->diagnosticsChannel) {
+        fl_method_channel_set_method_call_handler(host->diagnosticsChannel, nullptr, nullptr, nullptr);
         g_object_unref(host->diagnosticsChannel);
         host->diagnosticsChannel = nullptr;
     }
@@ -665,16 +710,17 @@ void cw_desktop_host_destroy(void) {
 }
 
 const uint8_t* cw_desktop_host_copy_pixels(uint32_t* width, uint32_t* height) {
-    if (!g_host) {
-        return nullptr;
-    }
-    std::lock_guard<std::mutex> lock(g_host->textureState.mutex);
-    if (!g_host->textureState.hasFrame) {
-        return nullptr;
-    }
-    if (width) *width = g_host->textureState.width;
-    if (height) *height = g_host->textureState.height;
-    return g_host->textureState.pixels.data();
+    std::lock_guard<std::mutex> hostLock(g_hostMutex);
+    if (!g_host) return nullptr;
+    auto& state = *g_host->texture->state;
+    std::lock_guard<std::mutex> lock(state.mutex);
+    const auto& frame = state.hasPending ? state.pending : state.displayed;
+    if (frame.pixels.empty()) return nullptr;
+    thread_local std::vector<uint8_t> copy;
+    copy = frame.pixels;
+    if (width) *width = frame.width;
+    if (height) *height = frame.height;
+    return copy.data();
 }
 
 }  // extern "C"

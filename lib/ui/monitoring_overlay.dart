@@ -226,12 +226,18 @@ class _MonitoringOverlayState extends State<MonitoringOverlay> {
         children: [
           Row(
             children: [
-              Text(_snapshot.fpsLabel,
-                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-              const SizedBox(width: 8),
-              Text(_snapshot.frameTimeLabel,
-                  style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurface.withOpacity(0.6))),
-              const Spacer(),
+              Expanded(
+                child: Wrap(
+                  spacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(_snapshot.fpsLabel,
+                        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                    Text(_snapshot.frameTimeLabel,
+                        style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurface.withValues(alpha: 0.6))),
+                  ],
+                ),
+              ),
               IconButton(
                 visualDensity: VisualDensity.compact,
                 padding: EdgeInsets.zero,
