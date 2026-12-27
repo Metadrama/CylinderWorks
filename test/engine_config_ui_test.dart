@@ -258,18 +258,19 @@ void main() {
     await _tap(tester, find.byKey(const Key('workshop-tuner')));
     tester.widget<Slider>(find.byKey(const Key('tune-mainPct'))).onChanged!(88);
     await tester.pump(const Duration(milliseconds: 250));
-    expect(find.textContaining('Draft · Road · Tuned'), findsOneWidget);
+    expect(find.textContaining('Not applied yet · Road · Tuned'), findsOneWidget);
     expect(host.calls.where((c) => c.method.startsWith('set')), isEmpty);
     await _tap(tester, find.byKey(const Key('config-apply')));
     expect(host.calls.map((c) => c.method), ['getWorkshop', 'setConfig', 'setTune']);
     expect(host.snapshot['mainPct'], 88);
     expect(host.snapshot['configBore'], 56);
     expect(find.text('Applied · Road · Tuned'), findsOneWidget);
-    await _tap(tester, find.text('Test'));
+    await _tap(tester, find.text('Lab'));
+    await _tap(tester, find.byKey(const Key('lab-dyno')));
     tester.widget<Slider>(find.byKey(const Key('dyno-load'))).onChanged!(3.5);
     await _tap(tester, find.text('Build'));
-    await _tap(tester, find.text('Test'));
-    await _tap(tester, find.byKey(const Key('test-dyno')));
+    await _tap(tester, find.text('Lab'));
+    await _tap(tester, find.byKey(const Key('lab-dyno')));
     await _tap(tester, find.text('Start pull'));
     expect(host.calls.last.arguments, {'active': true, 'nm': 3.5});
     await _tap(tester, find.text('Cancel pull'));
@@ -428,6 +429,7 @@ void main() {
     await _tap(tester, find.byTooltip('Increase Rod length'));
     await _tap(tester, find.byTooltip('Decrease Bore'));
     const draft = EngineConfigValues(stroke: 54.72, rod: 105.01, bore: 53.99);
+    await _tap(tester, find.text('More derived values'));
     expect(find.text('${draft.chamberHeightMm.toStringAsFixed(3)} mm'), findsOneWidget);
     expect(tester.widget<Text>(find.byKey(const Key('draft-displacement'))).data,
         draft.displacementCc.toStringAsFixed(2));
@@ -479,6 +481,7 @@ void main() {
     await _tap(tester, find.text('Set'));
     expect(reel('exhaust'), 112);
     expect(reel('transfer'), 124);
+    await _tap(tester, find.text('More derived values'));
     expect(find.text('12°'), findsOneWidget);
     await _tap(tester, reset);
     expect(reel('bore'), 56.01);
@@ -508,6 +511,7 @@ void main() {
     expect(reel('mps'), 21);
     expect(reel('pipe'), 0);
     expect(find.text('11560 rpm at 21.0 m/s'), findsOneWidget);
+    await _tap(tester, find.text('More derived values'));
     expect(find.text('786 mm (auto)'), findsOneWidget);
     expect(find.text('9017 rpm · total 1076 mm'), findsOneWidget);
 
@@ -546,8 +550,9 @@ void main() {
     expect(reel('exhaust'), 95);
     expect(reel('transfer'), 118);
     expect(reel('reed'), 4.5);
+    await _tap(tester, find.text('More derived values'));
     expect(find.text('23.00 mm'), findsOneWidget);
-    expect(find.text('Full procedural rebuild'), findsOneWidget);
+    expect(find.text('Oversize casting'), findsOneWidget);
     await _tap(tester, find.byKey(const Key('config-apply')));
     expect(host.calls.last.method, 'setConfig');
     expect(host.calls.last.arguments, {
@@ -602,9 +607,7 @@ void main() {
       expect(find.text(text), findsWidgets, reason: text);
     }
 
-    // Health lives in Test; rebuild itself lives in Build.
-    await _tap(tester, find.text('Go to Build to rebuild'));
-    expect(find.text('Two-stroke configuration · Stock'), findsOneWidget);
+    // Health and rebuild both live in Lab → Health.
     final rebuild = find.text('Rebuild engine…');
     await tester.ensureVisible(rebuild);
     await tester.pumpAndSettle();
@@ -620,26 +623,22 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Rebuild'));
     await tester.pumpAndSettle();
     expect(host.calls.last.method, 'rebuild');
-    await _tap(tester, find.text('Test'));
-    await _tap(tester, find.text('Health').first);
     expect(find.text('Health · Healthy'), findsOneWidget);
     expect(find.text('0%'), findsWidgets);
     await _tap(tester, find.text('Run'));
     expect(find.text('Plug fouling 56% · weak spark'), findsNothing);
     expect(find.byKey(const Key('health-warning')), findsNothing);
 
-    // Health failure explains the fault and routes to Test health.
+    // Health failure explains the fault and routes to Lab health.
     host.snapshot.addAll({'state': 5, 'rpm': 0.0, 'actualRpm': 0.0, 'reason': 14});
     await tester.pump(const Duration(milliseconds: 80));
     await tester.pumpAndSettle();
-    final failed = find.text('Engine failed: Knock damage. Rebuild in Build to clear the damage.');
+    final failed = find.text('Engine failed: Knock damage. Open Lab → Health to rebuild.');
     expect(failed, findsOneWidget);
     await tester.tap(failed);
     await tester.pumpAndSettle();
     expect(find.text('Health · Failed'), findsOneWidget);
     expect(find.text('Head temperature'), findsOneWidget);
-    await _tap(tester, find.text('Go to Build to rebuild'));
-    expect(find.text('Two-stroke configuration · Stock'), findsOneWidget);
     expect(find.text('Rebuild engine…'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -714,10 +713,10 @@ void main() {
     await _tap(tester, apply);
     expect(host.calls.last.method, 'setConfig');
     expect(host.calls.last.arguments['bore'], 58.0);
-    final rebuild = find.text('Rebuild engine…');
-    await tester.ensureVisible(rebuild);
+    final healthLink = find.byKey(const Key('build-health-link'));
+    await tester.ensureVisible(healthLink);
     await tester.pumpAndSettle();
-    expect(rebuild.hitTestable(), findsOneWidget);
+    expect(healthLink.hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });

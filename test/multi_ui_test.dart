@@ -563,8 +563,8 @@ void main() {
       tester,
     ) async {
       final host = await _mount(tester);
-      await _tap(tester, find.text('Explore'));
-      expect(find.textContaining('Closed shell.'), findsOneWidget);
+      await _tap(tester, find.text('Lab'));
+      expect(host.snapshot['assembled'], isFalse);
       host.clearSent();
       expect(find.text('2T ×2'), findsOneWidget);
       expect(find.text('Power stroke'), findsOneWidget);
@@ -577,7 +577,7 @@ void main() {
           ['setPaused', 'setCylinderAngleDegrees']);
       expect(host.sent[0].arguments, {'paused': true});
       expect(host.sent[1].arguments, {'slot': 0, 'degrees': 95.0});
-      expect(find.text('Paused · geometry preview'), findsOneWidget);
+      expect(find.text('Paused'), findsWidgets);
       expect(find.text('Exhaust blowdown'), findsOneWidget);
       expect(find.text('Next · Transfer opens at 118°'), findsOneWidget);
       expect(find.textContaining('Paused pose is geometry only'), findsOneWidget);
@@ -618,7 +618,7 @@ void main() {
     ) async {
       final host = _Host(cylinders: 3, angle: 78, camera: 0);
       await _mount(tester, host: host);
-      await _tap(tester, find.text('Explore'));
+      await _tap(tester, find.text('Lab'));
       host.clearSent();
       for (final key in ['focus-all', 'focus-c1', 'focus-c2', 'focus-c3']) {
         expect(find.byKey(Key(key)), findsOneWidget, reason: key);
@@ -660,7 +660,7 @@ void main() {
 
     testWidgets('a single cylinder shows no focus controls', (tester) async {
       await _mount(tester, host: _Host(cylinders: 1));
-      await _tap(tester, find.text('Explore'));
+      await _tap(tester, find.text('Lab'));
       expect(find.byKey(const Key('focus-all')), findsNothing);
       expect(find.byKey(const Key('focus-c1')), findsNothing);
       expect(find.textContaining('Showing all'), findsNothing);
@@ -674,7 +674,7 @@ void main() {
       host.snapshot['visibleMask'] = 0x3f;
       host.snapshot['assembled'] = false;
       await _mount(tester, host: host);
-      await _tap(tester, find.text('Explore'));
+      await _tap(tester, find.byKey(const Key('open-view')));
       expect(find.byKey(const Key('mode-outside')), findsOneWidget);
 
       await _tap(tester, find.byKey(const Key('mode-outside')));
@@ -762,7 +762,7 @@ void main() {
 
       await _tap(tester, find.text('Four-stroke'));
       host.clearSent();
-      await _tap(tester, find.text('Explore'));
+      await _tap(tester, find.byKey(const Key('open-view')));
       expect(find.byKey(const Key('mode-outside')), findsNothing);
       expect(host.snapshot['engineId'], 0);
       await _tap(tester, find.byKey(const Key('mode-flow')));
@@ -784,15 +784,15 @@ void main() {
       final host = await _mount(tester, selectedPart: selected, partLabels: labels);
       expect(labels.value, isFalse);
 
-      await _tap(tester, find.text('Explore'));
+      await _tap(tester, find.text('Lab'));
       expect(labels.value, isTrue);
-      expect(find.textContaining('Closed shell.'), findsOneWidget);
+      expect(host.snapshot['assembled'], isFalse);
       host.clearSent();
       await _tap(tester, find.byKey(const Key('part-2')));
       expect(selected.value, 2);
       expect(host.snapshot['visibleMask'], 0x04);
       expect(host.sent.map((c) => c.method).toSet(),
-          {'setAssembled', 'setPartVisible', 'setCameraPreset'});
+          {'setPartVisible', 'setCameraPreset'});
       expect(host.sent.last.arguments, {'preset': 1});
       expect(find.text('Selected part · Piston'), findsOneWidget);
       expect(find.textContaining('Sliding plug that seals the bore'), findsOneWidget);
@@ -839,7 +839,7 @@ void main() {
       expect(find.text('Hide part labels'), findsOneWidget);
       await _tap(tester, find.text('Build'));
       expect(labels.value, isFalse);
-      await _tap(tester, find.text('Explore'));
+      await _tap(tester, find.text('Lab'));
       expect(labels.value, isTrue);
       await tester.pumpWidget(const SizedBox.shrink());
     });
@@ -867,7 +867,7 @@ void main() {
           '249.63');
       expect(find.text('249.63 cc (2 × 124.82)'), findsOneWidget);
       expect(find.text('Changes  /  1'), findsOneWidget);
-      expect(find.text('Draft · Stock × 2 · Apply stops engine'), findsOneWidget);
+      expect(find.text('Not applied yet · Stock × 2'), findsOneWidget);
       expect(tester.widget<FilledButton>(find.byKey(const Key('config-apply'))).onPressed,
           isNotNull);
 
@@ -904,7 +904,7 @@ void main() {
 
       await _tap(tester, find.byKey(const Key('config-reset')));
       expect(find.text('Two-stroke configuration · Stock'), findsOneWidget);
-      expect(find.text('Draft · Stock × 2 · Apply stops engine'), findsNothing);
+      expect(find.text('Not applied yet · Stock × 2'), findsNothing);
       expect(tester.widget<FilledButton>(find.byKey(const Key('config-apply'))).onPressed,
           isNull);
       expect(host.sent, isEmpty);
@@ -954,8 +954,8 @@ void main() {
       host.armSlot(1, wear: .3, fouling: .01, knock: .02, overRev: .005, heat: 0, knocks: 2);
       host.armSlot(2, wear: .6, fouling: .01, knock: .02, overRev: .005, heat: 0, knocks: 3);
       await _mount(tester, host: host);
-      await _tap(tester, find.text('Test'));
-      await _tap(tester, find.byKey(const Key('test-health')));
+      await _tap(tester, find.text('Lab'));
+      await _tap(tester, find.byKey(const Key('lab-health')));
       expect(find.text('Health · C1 · Healthy'), findsOneWidget);
       expect(find.textContaining('All cylinders'), findsOneWidget);
       for (final i in [0, 1, 2]) {
@@ -975,12 +975,7 @@ void main() {
           c.method == 'setConfig' || c.method == 'setPaused' ||
           c.method == 'setRpm' || c.method == 'setTune'), isEmpty);
 
-      await _tap(tester, find.text('Go to Build to rebuild'));
-      expect(
-        find.textContaining('Condition · Worn · each cylinder keeps its own wear and damage'),
-        findsOneWidget,
-      );
-      final rebuild = find.byKey(const Key('build-rebuild'));
+      final rebuild = find.text('Rebuild engine…');
       await tester.ensureVisible(rebuild);
       await tester.pumpAndSettle();
       await tester.tap(rebuild);
@@ -1002,7 +997,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(host.sent.where((c) => c.method == 'rebuild'), hasLength(1));
       expect(host.snapshot['cylinderWear'], [0.0, 0.0, 0.0]);
-      expect(find.textContaining('Condition · Healthy · each cylinder keeps its own wear'),
+      expect(
+        find.textContaining('Health · C2 · Healthy'),
           findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
     });
@@ -1021,16 +1017,20 @@ void main() {
         compact: true,
       );
       expect(tester.takeException(), isNull);
-      await _tap(tester, find.text('Explore'));
+      await _tap(tester, find.text('Lab'));
       expect(tester.takeException(), isNull);
-      for (final key in ['focus-all', 'focus-c1', 'focus-c5', 'mode-wear']) {
+      for (final key in ['focus-all', 'focus-c1', 'focus-c5']) {
         expect(find.byKey(Key(key)), findsOneWidget, reason: key);
       }
       await _tap(tester, find.byKey(const Key('focus-c4')));
+      expect(find.byKey(const Key('part-labels-toggle')), findsOneWidget);
+      await _tap(tester, find.byKey(const Key('open-view')));
+      expect(find.byKey(const Key('mode-wear')), findsOneWidget);
       await _tap(tester, find.byKey(const Key('mode-wear')));
       expect(tester.takeException(), isNull);
       expect(find.text('Wear'), findsOneWidget);
-      expect(find.byKey(const Key('part-labels-toggle')), findsOneWidget);
+      Navigator.of(tester.element(find.byKey(const Key('mode-wear')))).pop();
+      await tester.pumpAndSettle();
 
       await _tap(tester, find.text('Build'));
       expect(tester.takeException(), isNull);
@@ -1040,8 +1040,8 @@ void main() {
       expect(find.byKey(const Key('config-apply')).hitTestable(), findsOneWidget);
       await _tap(tester, find.byKey(const Key('config-reset')));
 
-      await _tap(tester, find.text('Test'));
-      await _tap(tester, find.byKey(const Key('test-health')));
+      await _tap(tester, find.text('Lab'));
+      await _tap(tester, find.byKey(const Key('lab-health')));
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('health-cylinder-4')), findsOneWidget);
       await _tap(tester, find.byKey(const Key('health-cylinder-4')));
@@ -1169,7 +1169,7 @@ void main() {
       for (var i = 0; i < 7; i++) {
         expect(find.byKey(Key('part-label-$i')), findsNothing);
       }
-      await _tap(tester, find.text('Explore'));
+      await _tap(tester, find.text('Lab'));
       for (var i = 0; i < 7; i++) {
         expect(find.byKey(Key('part-label-$i')), findsOneWidget, reason: 'part $i');
       }
@@ -1224,7 +1224,7 @@ void main() {
       ];
       host.snapshot['partAnchorMask'] = 0x7f;
       await mountScreen(tester, host: host);
-      await _tap(tester, find.text('Explore'));
+      await _tap(tester, find.text('Lab'));
       int visibleLabels() => [
             for (var i = 0; i < 7; i++)
               if (find.byKey(Key('part-label-$i')).evaluate().isNotEmpty) i,

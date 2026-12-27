@@ -32,18 +32,16 @@ const _faults = [
 ];
 final _speeds = {1.0: '1×', .25: '¼×', .1: '⅒×', .025: '1/40×'};
 
-enum _Page { run, explore, build, test }
-const _pageLabels = ['Run', 'Explore', 'Build', 'Test'];
-enum _ExploreTab { guide, trace, layers, readings }
-const _exploreLabels = ['Guide', 'Trace', 'Layers', 'Readings'];
-enum _TestTab { dyno, health, faults, device }
-const _testLabels = ['Dyno', 'Health', 'Faults', 'Device'];
+enum _Page { run, lab, build }
+const _pageLabels = ['Run', 'Lab', 'Build'];
+enum _LabTab { cycle, gauges, dyno, health, whatIf }
+const _labLabels = ['Cycle', 'Gauges', 'Dyno', 'Health', 'What-if'];
 enum _Mode { outside, cutaway, motion, flow, combustion, parts, heat, wear }
 const _modeLabels = {
   _Mode.outside: 'Outside',
   _Mode.cutaway: 'Cutaway',
-  _Mode.motion: 'Motion',
-  _Mode.flow: 'Flow',
+  _Mode.motion: 'Mechanism',
+  _Mode.flow: 'Gas flow',
   _Mode.combustion: 'Combustion',
   _Mode.parts: 'Parts',
   _Mode.heat: 'Heat',
@@ -81,12 +79,12 @@ class EngineControlsPanel extends StatefulWidget {
 
 class _EngineControlsPanelState extends State<EngineControlsPanel> {
   EngineControlsState _state = const EngineControlsState();
-  Map<String, Object?>? _rawControls;
   bool _connected = false;
   _Page _page = _Page.run;
-  _ExploreTab _exploreTab = _ExploreTab.guide;
-  _TestTab _testTab = _TestTab.dyno;
+  _LabTab _labTab = _LabTab.cycle;
   _Mode _mode = _Mode.cutaway;
+  final _stateNotifier = ValueNotifier<EngineControlsState>(const EngineControlsState());
+  final _rawNotifier = ValueNotifier<Map<String, Object?>?>(null);
   bool _diagnostics = false;
   // The next lab target survives stops, cold resets and mechanical operation.
   double _idle = 1200;
@@ -111,7 +109,6 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
 
   // Multi-cylinder inspection focus. Count is fitted; focus is immediate.
   bool _focusAll = true;
-  bool _exploreOpened = false;
   bool _labelsOn = true;
   int? _isolatedPart;
   int? _savedMask;
@@ -148,6 +145,8 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
   void dispose() {
     _poll?.cancel();
     _scroll.dispose();
+    _stateNotifier.dispose();
+    _rawNotifier.dispose();
     _partNotifier.removeListener(_onPartNotifier);
     if (_ownsPartNotifier) _partNotifier.dispose();
     if (_ownsLabelsNotifier) _labelsNotifier.dispose();
@@ -243,7 +242,8 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
           }
         }
         _state = next;
-        _rawControls = result;
+        _stateNotifier.value = next;
+        _rawNotifier.value = result;
         _connected = true;
         if (next.active && next.mechanicalIdle != true) _idle = next.rpm;
         _idle = _idle.clamp(next.minIdle, _maxIdle);
@@ -330,18 +330,11 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
 
   void _select(_Page page) {
     if (_scroll.hasClients) _scroll.jumpTo(0);
-    final opening = page == _Page.explore && !_exploreOpened;
     setState(() {
       _clearDrag();
       _page = page;
-      if (page == _Page.explore) _exploreOpened = true;
     });
-    _labelsNotifier.value = page == _Page.explore && _labelsOn;
-    // First opening of Explore starts with the closed, solid casting. The
-    // cutaway and other inspection layers are one tap away.
-    if (opening && _state.isTwoStroke && _state.mechanicalIdle != null) {
-      _applyMode(_Mode.outside);
-    }
+    _labelsNotifier.value = page == _Page.lab && _labelsOn;
   }
 
   Future<void> _readWorkshop() async {
@@ -404,14 +397,26 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
   }
 
   void _openHealth() {
-    if (_page != _Page.test || _testTab != _TestTab.health) {
+    if (_page != _Page.lab || _labTab != _LabTab.health) {
       if (_scroll.hasClients) _scroll.jumpTo(0);
       setState(() {
         _clearDrag();
-        _page = _Page.test;
-        _testTab = _TestTab.health;
+        _page = _Page.lab;
+        _labTab = _LabTab.health;
       });
-      _labelsNotifier.value = false;
+      _labelsNotifier.value = _labelsOn;
+    }
+  }
+
+  void _openDyno() {
+    if (_page != _Page.lab || _labTab != _LabTab.dyno) {
+      if (_scroll.hasClients) _scroll.jumpTo(0);
+      setState(() {
+        _clearDrag();
+        _page = _Page.lab;
+        _labTab = _LabTab.dyno;
+      });
+      _labelsNotifier.value = _labelsOn;
     }
   }
 
@@ -599,7 +604,126 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
 
   void _setLabels(bool visible) {
     setState(() => _labelsOn = visible);
-    _labelsNotifier.value = _page == _Page.explore && visible;
+    _labelsNotifier.value = _page == _Page.lab && visible;
+  }
+
+  Future<void> _openViewSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: InkTone.panel,
+      shape: keyShape,
+      builder: (sheetContext) => SafeArea(
+        child: DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.62,
+          minChildSize: 0.35,
+          maxChildSize: 0.9,
+          builder: (_, controller) => ValueListenableBuilder<EngineControlsState>(
+            valueListenable: _stateNotifier,
+            builder: (_, s, __) => SingleChildScrollView(
+              controller: controller,
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const SectionTitle('View'),
+                  Wrap(spacing: 5, runSpacing: 4, children: [
+                    for (final mode in _modes)
+                      _choice(
+                        _modeLabels[mode]!,
+                        _mode == mode,
+                        () => _applyMode(mode),
+                        key: Key('mode-${mode.name}'),
+                      ),
+                  ]),
+                  const SizedBox(height: 6),
+                  Text(_modeNote(s), style: const TextStyle(color: InkTone.muted, fontSize: 12)),
+                  const SizedBox(height: 8),
+                  Wrap(spacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                    FilterChip(
+                      key: const Key('view-labels-toggle'),
+                      label: const Text('Part labels'),
+                      selected: _labelsOn,
+                      onSelected: _setLabels,
+                    ),
+                    const Text('Shown over the engine in Lab.',
+                        style: TextStyle(color: InkTone.muted, fontSize: 12)),
+                  ]),
+                  const SizedBox(height: 8),
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    childrenPadding: const EdgeInsets.only(bottom: 8),
+                    title: const Text('Advanced: camera, shell, layers',
+                        style: TextStyle(color: InkTone.ink, fontSize: 13, fontWeight: FontWeight.w600)),
+                    children: [_layers(s)],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openDeviceSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: InkTone.panel,
+      shape: keyShape,
+      builder: (_) => SafeArea(
+        child: DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.55,
+          minChildSize: 0.35,
+          maxChildSize: 0.9,
+          builder: (_, controller) => StatefulBuilder(
+            builder: (_, setSheetState) => ValueListenableBuilder<Map<String, Object?>?>(
+              valueListenable: _rawNotifier,
+              builder: (_, snapshot, __) => ListView(
+                controller: controller,
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 18),
+                children: [
+                  if (snapshot != null)
+                    PerformanceReadings(snapshot)
+                  else
+                    const Text('Waiting for device measurements…'),
+                  const SizedBox(height: 8),
+                  if (_diagnostics)
+                    MonitoringOverlay(
+                      expanded: true,
+                      onClose: () {
+                        setState(() => _diagnostics = false);
+                        setSheetState(() {});
+                      },
+                    )
+                  else
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: OutlinedButton(
+                        key: const Key('show-diagnostics'),
+                        onPressed: () {
+                          setState(() => _diagnostics = true);
+                          setSheetState(() {});
+                        },
+                        child: const Text('Show diagnostics'),
+                      ),
+                    ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Simulation runs on a fixed clock independent of the renderer. Adaptive resolution changes only '
+                    'drawing detail; combustion is never skipped for display speed.',
+                    style: TextStyle(color: InkTone.muted, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _openSettingsDialog() async {
@@ -662,10 +786,36 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
                   style: TextStyle(color: InkTone.muted, fontSize: 12),
                 ),
                 const SectionTitle('Labels'),
+                Wrap(spacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                  FilterChip(
+                    key: const Key('settings-labels'),
+                    label: const Text('Part labels in Lab'),
+                    selected: _labelsOn,
+                    onSelected: (visible) {
+                      setDialogState(() {});
+                      _setLabels(visible);
+                    },
+                  ),
+                ]),
                 const Text(
-                  'Part labels appear over the engine in Explore. Hide them there at any time; '
-                  'the accessible parts list always stays available.',
+                  'Part labels appear over the engine on the Lab page and can also be toggled from View.',
                   style: TextStyle(color: InkTone.muted, fontSize: 12),
+                ),
+                const SectionTitle('Device & simulation'),
+                OutlinedButton.icon(
+                  key: const Key('settings-device'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                    foregroundColor: InkTone.ink,
+                    side: const BorderSide(color: InkTone.edge),
+                    shape: keyShape,
+                  ),
+                  onPressed: () {
+                    Navigator.pop(dialogContext);
+                    _openDeviceSheet();
+                  },
+                  icon: const Icon(Icons.memory_outlined, size: 20),
+                  label: const Text('Device & simulation…'),
                 ),
               ],
             ),
@@ -757,9 +907,8 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
                       padding: EdgeInsets.fromLTRB(inset, run ? 6 : 0, inset, 16),
                       child: switch (_page) {
                         _Page.run => _run(),
-                        _Page.explore => _explore(gripHeight),
+                        _Page.lab => _lab(gripHeight),
                         _Page.build => _build(),
-                        _Page.test => _test(gripHeight),
                       },
                     ),
                   ),
@@ -802,7 +951,7 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
             alignment: Alignment.centerLeft,
             fit: BoxFit.scaleDown,
             child: !_connected || s.paused
-                ? Text(_connected ? 'Pose only' : '—',
+                ? Text(_connected ? 'Paused' : '—',
                     style: const TextStyle(fontSize: 23, fontWeight: FontWeight.bold))
                 : Text.rich(
                     TextSpan(
@@ -885,6 +1034,17 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
                 ),
               ),
             ),
+          Tooltip(
+            message: 'View',
+            child: InkWell(
+              key: const Key('open-view'),
+              onTap: _openViewSheet,
+              child: const SizedBox(
+                height: 48, width: 40,
+                child: Icon(Icons.visibility_outlined, size: 20, color: InkTone.muted),
+              ),
+            ),
+          ),
           Tooltip(
             message: 'Settings',
             child: InkWell(
@@ -1038,13 +1198,13 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
     final mechanical = s.mechanicalIdle == true;
     final screw = _dragScrew ?? s.idleScrew;
     final idle = (_dragIdle ?? _idle).clamp(s.minIdle, _maxIdle);
-    final setting = mechanical ? 'Screw ${(screw * 100).round()}%' : 'Lab ${idle.round()} rpm';
+    final setting = mechanical ? 'Screw ${(screw * 100).round()}%' : 'Hold ${idle.round()} rpm';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (s.paused)
           const Text(
-            'Paused · thermodynamics frozen. Resume above, or open Explore to scrub and step through the cycle.',
+            'Paused · thermodynamics frozen. Resume above, or open Lab to scrub and step through the cycle.',
             style: TextStyle(color: InkTone.muted),
           )
         else if (s.stalled)
@@ -1061,14 +1221,7 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
           )
         else if (_dyno.pulling)
           TextButton(
-            onPressed: () {
-              if (_scroll.hasClients) _scroll.jumpTo(0);
-              setState(() {
-                _page = _Page.test;
-                _testTab = _TestTab.dyno;
-              });
-              _labelsNotifier.value = false;
-            },
+            onPressed: _openDyno,
             child: const Text('Dyno pull active · View run'),
           ),
         if (!s.paused && !s.stalled && s.state != 5 && _connected && s.healthWarning != null)
@@ -1099,7 +1252,7 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
               child: Row(spacing: 8, children: [
                 const Icon(Icons.warning_amber, color: InkTone.stop),
                 Expanded(
-                  child: Text('Engine failed: ${s.reasonName}. Rebuild in Build to clear the damage.'),
+                  child: Text('Engine failed: ${s.reasonName}. Open Lab → Health to rebuild.'),
                 ),
                 const Icon(Icons.chevron_right, color: InkTone.muted),
               ]),
@@ -1120,8 +1273,8 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
           const Padding(
             padding: EdgeInsets.only(top: 4, bottom: 2),
             child: Text(
-              'Press Start to crank the engine, then pull the throttle grip above. '
-              'Explore shows how the cycle works; Build fits geometry and tune; Test measures.',
+              'Press Start to crank the engine, then pull the throttle grip. '
+              'Lab shows how it works and measures it; Build changes the engine.',
               style: TextStyle(color: InkTone.muted, fontSize: 12),
             ),
           ),
@@ -1130,18 +1283,30 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
           if (s.mechanicalIdle != null) ...[
             const SectionTitle('Idle control'),
             Row(spacing: 6, children: [
-              Expanded(child: _choice('Mechanical', mechanical, () => _setIdle(true, screw))),
-              Expanded(child: _choice('Lab governor', !mechanical, () => _setIdle(false, screw))),
+              Expanded(child: _choice('Idle screw', mechanical, () => _setIdle(true, screw))),
+              Expanded(child: _choice('Hold rpm', !mechanical, () => _setIdle(false, screw))),
             ]),
             Text(setting, style: const TextStyle(color: InkTone.muted, fontSize: 12)),
           ],
           if (mechanical) _screw(screw) else _labTarget(idle),
           const SizedBox(height: 8),
         ],
-        if (_connected && !s.paused) ...[
-          const SectionTitle('Starting system'),
-          StartReadings(state: s),
-        ],
+        if (_connected && !s.paused)
+          s.active
+              ? ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  childrenPadding: const EdgeInsets.only(bottom: 6),
+                  title: const Text('Starting system',
+                      style: TextStyle(color: InkTone.muted, fontSize: 13, fontWeight: FontWeight.w600)),
+                  children: [StartReadings(state: s)],
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const SectionTitle('Starting system'),
+                    StartReadings(state: s),
+                  ],
+                ),
         if (!s.isTwoStroke)
           Padding(
             padding: const EdgeInsets.only(top: 8),
@@ -1178,7 +1343,7 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
 
   Widget _labTarget(double value) {
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      SectionTitle('Lab target · ${value.round()} rpm'),
+      SectionTitle('Hold at · ${value.round()} rpm'),
       Slider(
         key: const Key('lab-target'),
         min: _state.minIdle,
@@ -1237,39 +1402,61 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
     );
   }
 
-  Widget _explore(double gripHeight) {
+  Widget _lab(double gripHeight) {
     final s = _state;
+    if (!_connected && _labTab == _LabTab.dyno) {
+      return const Text('Waiting for engine measurements…');
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _focusChips(),
-        Wrap(spacing: 5, runSpacing: 4, children: [
-          for (final mode in _modes)
-            _choice(
-              _modeLabels[mode]!,
-              _mode == mode,
-              () => _applyMode(mode),
-              key: Key('mode-${mode.name}'),
-            ),
-        ]),
-        const SizedBox(height: 4),
-        Text(_modeNote(s), style: const TextStyle(color: InkTone.muted, fontSize: 12)),
-        const SizedBox(height: 7),
-        _subTabs(_ExploreTab.values, _exploreLabels, _exploreTab,
+        _subTabs(_LabTab.values, _labLabels, _labTab,
             (tab) {
               if (_scroll.hasClients) _scroll.jumpTo(0);
-              setState(() => _exploreTab = tab);
-            }, 'explore'),
-        switch (_exploreTab) {
-          _ExploreTab.guide => _guide(),
-          _ExploreTab.trace => _trace(),
-          _ExploreTab.layers => _layers(),
-          _ExploreTab.readings => Inspection(
-              state: s,
-              subject: _focusLabel(s),
-              showHealth: false,
-              showPerformance: false,
+              setState(() => _labTab = tab);
+            }, 'lab'),
+        switch (_labTab) {
+          _LabTab.cycle => _guide(),
+          _LabTab.gauges => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _trace(),
+                const SizedBox(height: 8),
+                Inspection(
+                  state: s,
+                  subject: _focusLabel(s),
+                  showHealth: false,
+                  showPerformance: false,
+                ),
+              ],
             ),
+          _LabTab.dyno => !_connected
+              ? const Text('Waiting for engine measurements…')
+              : DynoPanel(
+                  state: _state,
+                  dyno: _dyno,
+                  buildName: workshopBuildName(_library, _state.configValues, _appliedTune),
+                  savedRun: _savedRun,
+                  draftPending: _configDirty,
+                  initialLoad: _pullLoad,
+                  onLoadChanged: (value) => _pullLoad = value,
+                  initialConditions: _pullConditions,
+                  onConditions: (value) => _pullConditions = value,
+                  onSaveRun: (value) => _saveWorkshop(reference: value),
+                  onPull: (active, nm) => _send('setPull', {'active': active, 'nm': nm}),
+                  onBrake: (nm) => _send('setBrake', {'nm': nm}),
+                  onStop: () => _send('setRpm', {'rpm': 0.0}),
+                  throttle: Throttle(
+                    channel: _controls,
+                    epoch: _state.throttleEpoch,
+                    opening: _state.throttleOpening,
+                    enabled: _state.throttleEpoch >= 0 && !_dyno.pulling,
+                    height: gripHeight,
+                  ),
+                ),
+          _LabTab.health => _healthTab(),
+          _LabTab.whatIf => _faultsTab(),
         },
       ],
     );
@@ -1300,7 +1487,7 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
                   child: FittedBox(
                     alignment: Alignment.centerRight,
                     fit: BoxFit.scaleDown,
-                    child: const Text('Paused · geometry preview',
+                    child: const Text('Paused',
                         style: TextStyle(color: InkTone.warning, fontSize: 11)),
                   ),
                 ),
@@ -1424,7 +1611,7 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
         _playback(),
         const Text(
           'Playback changes simulation time, not RPM. 1× is real time; slower speeds make each stroke inspectable. '
-          'Leaving Explore never resets, restarts or retunes the engine.',
+          'Leaving Lab never resets, restarts or retunes the engine.',
           style: TextStyle(color: InkTone.muted, fontSize: 12),
         ),
       ],
@@ -1483,8 +1670,7 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
     );
   }
 
-  Widget _layers() {
-    final s = _state;
+  Widget _layers(EngineControlsState s) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1524,18 +1710,13 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
         const SizedBox(height: 8),
         Text(
           s.isTwoStroke
-              ? 'Advanced layer switches. Prefer the view modes above for guided inspection.\n\n'
-                    'Blue shows crankcase mixture, cyan reed intake, teal transfer flow and orange exhaust. '
+              ? 'Blue shows crankcase mixture, cyan reed intake, teal transfer flow and orange exhaust. '
                     'A blue-white flash marks spark; orange glow shows heat release. The cutaway and gas motion '
                     'illustrate the single-zone model, not 3D CFD.'
-              : 'Advanced layer switches. Prefer the view modes above for guided inspection.\n\n'
-                    'Blue shows intake flow, a blue-white flash marks spark, and orange shows heat release and exhaust. '
+              : 'Blue shows intake flow, a blue-white flash marks spark, and orange shows heat release and exhaust. '
                     'Gas motion illustrates the single-zone model, not 3D CFD.',
           style: const TextStyle(color: InkTone.muted, fontSize: 12),
         ),
-        const SizedBox(height: 4),
-        const Text('Graphics quality and controller bindings live in Settings (gear in the bottom bar).',
-            style: TextStyle(color: InkTone.muted, fontSize: 12)),
       ],
     );
   }
@@ -1581,33 +1762,23 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
           Text('Applied · ${workshopBuildName(_library, s.configValues, _appliedTune)}',
               style: const TextStyle(color: InkTone.muted)),
           if (_configDirty) ...[
-            Text('Draft · $draftName · Apply stops engine',
+            Text('Not applied yet · $draftName',
                 style: const TextStyle(color: InkTone.warning)),
             if (MediaQuery.sizeOf(context).width < 1180 || MediaQuery.sizeOf(context).height < 560)
               DraftComparison(_snapshot),
           ],
         ] else
           _fourStrokeConfig(s),
-        const SizedBox(height: 10),
-        const SectionTitle('Rebuild'),
-        Text(
-          'Condition · ${s.healthSummary}${s.isTwoStroke && s.cylinders > 1 ? ' · each cylinder keeps its own wear and damage' : ''}. '
-          'Rebuild clears wear, fouling and damage and removes the bench fault. Geometry and tune are kept.',
-          style: const TextStyle(color: InkTone.muted, fontSize: 12),
-        ),
-        const SizedBox(height: 6),
-        OutlinedButton.icon(
-          key: const Key('build-rebuild'),
-          style: OutlinedButton.styleFrom(
-            minimumSize: const Size(48, 48),
-            foregroundColor: InkTone.ink,
-            side: const BorderSide(color: InkTone.edge),
-            shape: keyShape,
+        const SizedBox(height: 8),
+        Wrap(spacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+          Text('Condition · ${s.healthSummary}',
+              style: const TextStyle(color: InkTone.muted, fontSize: 12)),
+          TextButton(
+            key: const Key('build-health-link'),
+            onPressed: _connected ? _openHealth : null,
+            child: const Text('Lab → Health'),
           ),
-          onPressed: _connected ? _confirmRebuild : null,
-          icon: const Icon(Icons.build_outlined, size: 18),
-          label: const Text('Rebuild engine…', style: TextStyle(fontWeight: FontWeight.w600)),
-        ),
+        ]),
       ],
     );
   }
@@ -1691,35 +1862,46 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
           'Displacement': '${c.displacementCc.toStringAsFixed(2)} cc',
           if (c.cylinders > 1)
             'Total displacement': '${c.totalDisplacementCc.toStringAsFixed(2)} cc (${c.cylinders} × ${c.displacementCc.toStringAsFixed(2)})',
-          'Clearance volume': '${c.clearanceCc.toStringAsFixed(2)} cc per cylinder',
           'Trapped compression': '${c.trappedCompression.toStringAsFixed(2)}:1',
           'Exhaust duration': '${_trimmed(c.exhaustDuration, 2)}°',
           'Transfer duration': '${_trimmed(c.transferDuration, 2)}°',
-          'Port gap': '${_trimmed(c.portGap, 2)}°',
-          'Rod / stroke': c.rodRatio.toStringAsFixed(3),
-          'Pin depth': '${c.pinDepthMm.toStringAsFixed(2)} mm',
-          'Crown height': '${c.crownY.toStringAsFixed(2)} mm',
-          'Piston height': '${c.pistonHeightMm.toStringAsFixed(2)} mm',
-          'Chamber height': '${c.chamberHeightMm.toStringAsFixed(3)} mm',
-          'Outer shell': c.fullShell ? 'Full procedural rebuild' : 'Reference casting',
           'Rev limit': '${c.cutRpm.round()} rpm at ${c.maxMeanPistonSpeed.toStringAsFixed(1)} m/s',
-          'Pipe tuned length': c.pipeIsAuto
-              ? '${c.resolvedPipeLengthMm.round()} mm (auto)'
-              : '${c.resolvedPipeLengthMm.round()} mm',
           'Pipe resonance': '${c.pipePeakRpm.round()} rpm · total ${c.pipeTotalMm.round()} mm',
-          'Chamber diameters': 'H ${c.pipeHeaderDiameterMm.toStringAsFixed(1)} · '
-              'B ${c.pipeBellyDiameterMm.toStringAsFixed(1)} · '
-              'S ${c.pipeStingerDiameterMm.toStringAsFixed(1)} mm',
         }),
-        const Text(
-          'Longer rods and more stroke raise the crown above 160 mm to keep at least 18 mm pin depth. '
-          'Bore over 58 mm, stroke over 64 mm or a raised crown rebuilds the oversize outer shell. '
-          'Transfer opens at least 12° after exhaust. Pipe length 0 auto-tunes to 78% of the '
-          'mean-piston-speed rev ceiling; a shorter pipe peaks higher. Cylinder count and pipe '
-          'are staged with the geometry until Apply.',
-          style: TextStyle(color: InkTone.muted, fontSize: 12),
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          childrenPadding: const EdgeInsets.only(bottom: 8),
+          title: const Text('More derived values',
+              style: TextStyle(color: InkTone.muted, fontSize: 13, fontWeight: FontWeight.w600)),
+          children: [
+            Readings({
+              'Clearance volume': '${c.clearanceCc.toStringAsFixed(2)} cc per cylinder',
+              'Port gap': '${_trimmed(c.portGap, 2)}°',
+              'Rod / stroke': c.rodRatio.toStringAsFixed(3),
+              'Pin depth': '${c.pinDepthMm.toStringAsFixed(2)} mm',
+              'Crown height': '${c.crownY.toStringAsFixed(2)} mm',
+              'Piston height': '${c.pistonHeightMm.toStringAsFixed(2)} mm',
+              'Chamber height': '${c.chamberHeightMm.toStringAsFixed(3)} mm',
+              'Pipe tuned length': c.pipeIsAuto
+                  ? '${c.resolvedPipeLengthMm.round()} mm (auto)'
+                  : '${c.resolvedPipeLengthMm.round()} mm',
+              'Chamber diameters': 'H ${c.pipeHeaderDiameterMm.toStringAsFixed(1)} · '
+                  'B ${c.pipeBellyDiameterMm.toStringAsFixed(1)} · '
+                  'S ${c.pipeStingerDiameterMm.toStringAsFixed(1)} mm',
+              'Outer shell': c.fullShell ? 'Oversize casting' : 'Stock casting',
+            }),
+            const SizedBox(height: 6),
+            const Text(
+              'Longer rods and more stroke raise the crown above 160 mm to keep at least 18 mm pin depth. '
+              'Bore over 58 mm, stroke over 64 mm or a raised crown rebuilds the oversize outer shell. '
+              'Transfer opens at least 12° after exhaust. Pipe length 0 auto-tunes to 78% of the '
+              'mean-piston-speed rev ceiling; a shorter pipe peaks higher. Cylinder count and pipe '
+              'are staged with the geometry until Apply.',
+              style: TextStyle(color: InkTone.muted, fontSize: 12),
+            ),
+          ],
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 8),
         const Text('Apply stops the engine and fits the draft geometry, cylinder count and tune. Wear and damage are kept per cylinder.',
             style: TextStyle(color: InkTone.muted, fontSize: 12)),
       ],
@@ -1729,8 +1911,8 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
   Widget _draftActions() => Row(spacing: 6, children: [
         Expanded(flex: 2, child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft,
           child: Text(_dyno.pulling ? 'Pull active · Locked' : _configDirty
-            ? 'Draft / ${_snapshot.differences.length} · Apply stops'
-            : 'Fitted / ${_config.totalDisplacementCc.toStringAsFixed(2)} cc',
+            ? '${_snapshot.differences.length} changes · Apply stops engine'
+            : 'Applied · ${_config.totalDisplacementCc.toStringAsFixed(2)} cc',
             style: TextStyle(fontSize: 12, color: _configDirty ? InkTone.warning : InkTone.muted)))),
         Expanded(
           child: SizedBox(
@@ -1808,52 +1990,6 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
     );
   }
 
-  // --- Test workspace -------------------------------------------------------
-
-  Widget _test(double gripHeight) {
-    if (!_connected && _testTab == _TestTab.dyno) {
-      return const Text('Waiting for engine measurements…');
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _subTabs(_TestTab.values, _testLabels, _testTab,
-            (tab) {
-              if (_scroll.hasClients) _scroll.jumpTo(0);
-              setState(() => _testTab = tab);
-            }, 'test'),
-        switch (_testTab) {
-          _TestTab.dyno => !_connected
-              ? const Text('Waiting for engine measurements…')
-              : DynoPanel(
-                  state: _state,
-                  dyno: _dyno,
-                  buildName: workshopBuildName(_library, _state.configValues, _appliedTune),
-                  savedRun: _savedRun,
-                  draftPending: _configDirty,
-                  initialLoad: _pullLoad,
-                  onLoadChanged: (value) => _pullLoad = value,
-                  initialConditions: _pullConditions,
-                  onConditions: (value) => _pullConditions = value,
-                  onSaveRun: (value) => _saveWorkshop(reference: value),
-                  onPull: (active, nm) => _send('setPull', {'active': active, 'nm': nm}),
-                  onBrake: (nm) => _send('setBrake', {'nm': nm}),
-                  throttle: Throttle(
-                    channel: _controls,
-                    epoch: _state.throttleEpoch,
-                    opening: _state.throttleOpening,
-                    enabled: _state.throttleEpoch >= 0 && !_dyno.pulling,
-                    height: gripHeight,
-                  ),
-                ),
-          _TestTab.health => _healthTab(),
-          _TestTab.faults => _faultsTab(),
-          _TestTab.device => _deviceTab(),
-        },
-      ],
-    );
-  }
-
   Widget _healthTab() {
     final s = _state;
     if (!_connected) return const Text('Waiting for engine measurements…');
@@ -1861,12 +1997,11 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _focusChips(),
         HealthPanel(
           state: s,
           subject: focus,
-          rebuildLabel: 'Go to Build to rebuild',
-          onRebuild: _connected ? () => _select(_Page.build) : null,
+          rebuildLabel: 'Rebuild engine…',
+          onRebuild: _connected ? _confirmRebuild : null,
         ),
         if (s.isTwoStroke && s.cylinders > 1) ...[
           const SectionTitle('All cylinders'),
@@ -1892,7 +2027,7 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
             ),
           const Text(
             'Health gauges above show the focused cylinder. Damage and wear are kept per cylinder slot '
-            'across cylinder-count changes and cleared only by Rebuild.',
+            'across cylinder-count changes and cleared only by Rebuild below.',
             style: TextStyle(color: InkTone.muted, fontSize: 12),
           ),
         ],
@@ -1904,14 +2039,14 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const SectionTitle('Bench fault'),
+        const SectionTitle('Inject a fault'),
         _faultSelector(),
         const SizedBox(height: 6),
         Text(
           _state.fault == 0
-              ? 'No fault injected. Choose a fault to reproduce starting, mixture, cooling or wear symptoms.'
+              ? 'Break one thing on purpose to see its symptoms: starting, mixture, cooling or wear. Rebuild in Health clears it.'
               : 'Injected fault: ${_faults[_state.fault.clamp(0, _faults.length - 1)]}. '
-                  'Cold reset restores a cold engine without clearing stored damage.',
+                  'Cold reset restores a cold engine without clearing stored damage. Rebuild in Health clears it.',
           style: const TextStyle(color: InkTone.muted, fontSize: 12),
         ),
         if (_state.reason != 0)
@@ -1920,40 +2055,6 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
             child: Text('Last stop reason: ${_state.reasonName}',
                 style: const TextStyle(color: InkTone.muted, fontSize: 12)),
           ),
-      ],
-    );
-  }
-
-  Widget _deviceTab() {
-    final snapshot = _rawControls;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (snapshot != null)
-          PerformanceReadings(snapshot)
-        else
-          const Text('Waiting for device measurements…'),
-        const SizedBox(height: 8),
-        if (_diagnostics)
-          MonitoringOverlay(
-            expanded: true,
-            onClose: () => setState(() => _diagnostics = false),
-          )
-        else
-          Align(
-            alignment: Alignment.centerLeft,
-            child: OutlinedButton(
-              key: const Key('show-diagnostics'),
-              onPressed: () => setState(() => _diagnostics = true),
-              child: const Text('Show diagnostics'),
-            ),
-          ),
-        const SizedBox(height: 8),
-        const Text(
-          'Simulation runs on a fixed clock independent of the renderer. Adaptive resolution changes only '
-          'drawing detail; combustion is never skipped for display speed.',
-          style: TextStyle(color: InkTone.muted, fontSize: 12),
-        ),
       ],
     );
   }

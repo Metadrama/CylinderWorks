@@ -169,7 +169,7 @@ void main() {
         expect(rect.overlaps(tester.getRect(find.byType(EngineControlsPanel))), isFalse);
         for (final target in [
           strip, mute, find.text('Pause'), find.text('Stop'), find.text('Start'),
-          for (final name in ['Run', 'Explore', 'Build', 'Test']) find.text(name),
+          for (final name in ['Run', 'Lab', 'Build']) find.text(name),
           for (final name in ['Zoom in', 'Zoom out', 'Reset view', 'Move assembly']) find.byTooltip(name),
         ]) {
           expect(target.hitTestable(), findsOneWidget, reason: '$target on $size');
@@ -195,10 +195,10 @@ void main() {
         expect(tester.getRect(view), rect);
         await tester.tap(find.text('Pause'));
         await tester.pumpAndSettle();
-        expect(find.text('Pose only'), findsOneWidget);
+        expect(find.text('Paused'), findsWidgets);
         expect(find.byKey(const Key('pose')), findsNothing);
         expect(strip, findsNothing);
-        await tester.tap(find.text('Explore'));
+        await tester.tap(find.text('Lab'));
         await tester.pumpAndSettle();
         final pose = find.byKey(const Key('pose'));
         await tester.ensureVisible(pose);
@@ -218,7 +218,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 80));
         await tester.pumpAndSettle();
       }
-      for (final tab in ['Explore', 'Build', 'Test']) {
+      for (final tab in ['Lab', 'Build']) {
         await _tap(tester, find.text(tab));
         expect(find.text('Stop').hitTestable(), findsOneWidget);
       }
@@ -279,24 +279,24 @@ void main() {
   testWidgets('active lab switch restores only a differing staged RPM, never starts', (tester) async {
     final engine = await _mount(tester, mechanical: true);
     engine.calls.clear();
-    await _tap(tester, find.text('Lab governor'));
+    await _tap(tester, find.text('Hold rpm'));
     expect(engine.calls.map((c) => c.method), ['setIdle', 'setRpm']);
     expect(engine.calls.first.arguments, {'mechanical': false, 'screw': .5});
     expect(engine.calls.last.arguments, {'rpm': 1200.0, 'activeOnly': true});
-    await _tap(tester, find.text('Mechanical'));
-    await _tap(tester, find.text('Lab governor'));
+    await _tap(tester, find.text('Idle screw'));
+    await _tap(tester, find.text('Hold rpm'));
     expect(engine.calls.last.method, 'setIdle');
     await _tap(tester, find.text('Stop'));
-    await _tap(tester, find.text('Mechanical'));
+    await _tap(tester, find.text('Idle screw'));
     engine.calls.clear();
-    await _tap(tester, find.text('Lab governor'));
+    await _tap(tester, find.text('Hold rpm'));
     final slider = find.byKey(const Key('lab-target'));
     await _tap(tester, slider);
     final staged = tester.widget<Slider>(slider).value;
     expect(staged, greaterThan(1200));
-    await _tap(tester, find.text('Mechanical'));
-    await _tap(tester, find.text('Test'));
-    await _tap(tester, find.byKey(const Key('test-faults')));
+    await _tap(tester, find.text('Idle screw'));
+    await _tap(tester, find.text('Lab'));
+    await _tap(tester, find.byKey(const Key('lab-what-if')));
     await _tap(tester, find.text('Cold reset'));
     expect(engine.calls.where((c) => c.method == 'setRpm'), isEmpty);
     await _tap(tester, find.text('Run'));
@@ -309,8 +309,8 @@ void main() {
     final engine = await _mount(tester, mechanical: true);
     final renderer = tester.state(find.byType(EngineRendererView));
     await _tap(tester, find.text('Pause'));
-    await _tap(tester, find.text('Explore'));
-    await _tap(tester, find.byKey(const Key('explore-layers')));
+    await _tap(tester, find.byKey(const Key('open-view')));
+    await _tap(tester, find.text('Advanced: camera, shell, layers'));
     for (final (name, assembled) in [('Assembled shell', true), ('Cutaway shell', false)]) {
       await tester.ensureVisible(find.text(name));
       await tester.pumpAndSettle();
@@ -323,10 +323,12 @@ void main() {
       expect(engine.snapshot['angleDeg'], 330.0);
       expect(tester.state(find.byType(EngineRendererView)), same(renderer));
     }
+    Navigator.of(tester.element(find.text('Assembled shell'))).pop();
+    await tester.pumpAndSettle();
     await _tap(tester, find.text('Build'));
     await _tap(tester, find.text('Four-stroke'));
-    await _tap(tester, find.text('Explore'));
-    await _tap(tester, find.byKey(const Key('explore-layers')));
+    await _tap(tester, find.byKey(const Key('open-view')));
+    await _tap(tester, find.text('Advanced: camera, shell, layers'));
     expect(find.text('Assembled shell'), findsNothing);
     expect(find.text('Cutaway shell'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -342,7 +344,7 @@ void main() {
     expect(find.byType(MonitoringOverlay), findsNothing);
     expect(find.text('Compression  330°'), findsOneWidget);
     expect(find.text('1324 rpm'), findsOneWidget);
-    await _tap(tester, find.text('Explore'));
+    await _tap(tester, find.text('Lab'));
     for (final (label, scale) in [
       ('¼×', .25), ('⅒×', .1), ('1/40×', .025), ('1×', 1.0),
     ]) {
@@ -358,7 +360,7 @@ void main() {
     await tester.tap(find.byTooltip('Shrink controls'));
     await tester.pumpAndSettle();
     expect(tester.getRect(view), initial);
-    await _tap(tester, find.byKey(const Key('explore-readings')));
+    await _tap(tester, find.byKey(const Key('lab-gauges')));
     for (final text in ['1300 rpm', '12.45 V', '3.2 A', '11.23 bar abs', '818 K',
       '51.43 cc', '0.20 mm', '60 × 80 mm', '226.19 cc', '8.5:1 assumed']) {
       expect(find.text(text), findsOneWidget);
@@ -394,8 +396,8 @@ void main() {
     tester.view.physicalSize = const Size(568, 320);
     await tester.pumpAndSettle();
     final landscape = tester.getRect(view);
-    await _tap(tester, find.text('Test'));
-    await _tap(tester, find.byKey(const Key('test-faults')));
+    await _tap(tester, find.text('Lab'));
+    await _tap(tester, find.byKey(const Key('lab-what-if')));
     await _tap(tester, find.text('Cold reset'));
     expect(engine.calls.last.method, 'resetCold');
     await _tap(tester, find.text('Run'));
@@ -405,7 +407,7 @@ void main() {
     expect(engine.calls.last.arguments, {'enabled': true});
     expect(mute, findsOneWidget);
     expect(tester.getRect(view), landscape);
-    await _tap(tester, find.text('Explore'));
+    await _tap(tester, find.text('Lab'));
     expect(mute, findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -441,9 +443,9 @@ void main() {
   testWidgets('manual pose displays geometry, not frozen live thermodynamics', (tester) async {
     final engine = await _mount(tester);
     await _tap(tester, find.text('Pause'));
-    expect(find.text('Pose only'), findsOneWidget);
+    expect(find.text('Paused'), findsWidgets);
     expect(find.byKey(const Key('pose')), findsNothing);
-    await _tap(tester, find.text('Explore'));
+    await _tap(tester, find.text('Lab'));
     final slider = find.byKey(const Key('pose'));
     await tester.ensureVisible(slider);
     await tester.pumpAndSettle();
@@ -452,13 +454,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(engine.calls.last.method, 'setAngleDegrees');
     expect(engine.calls.last.arguments, {'degrees': 720.0});
-    await _tap(tester, find.byKey(const Key('explore-readings')));
+    await _tap(tester, find.byKey(const Key('lab-gauges')));
     expect(find.text('30.16 cc'), findsOneWidget);
     expect(find.text('1.24 mm'), findsOneWidget);
     expect(find.text('11.23 bar abs'), findsNothing);
     expect(find.text('818 K'), findsNothing);
     expect(find.textContaining('Thermodynamics frozen'), findsOneWidget);
-    await _tap(tester, find.byKey(const Key('explore-trace')));
     expect(find.text('Last complete cycle · Frozen'), findsOneWidget);
     await tester.ensureVisible(find.byKey(const Key('pressure-plot')));
     await tester.pumpAndSettle();
@@ -474,8 +475,8 @@ void main() {
 
   testWidgets('all cameras, visibility bits and diagnostics stay in the rail', (tester) async {
     final engine = await _mount(tester);
-    await _tap(tester, find.text('Explore'));
-    await _tap(tester, find.byKey(const Key('explore-layers')));
+    await _tap(tester, find.byKey(const Key('open-view')));
+    await _tap(tester, find.text('Advanced: camera, shell, layers'));
     expect(find.text('Camera · Custom'), findsOneWidget);
     for (final (preset, label) in ['Whole', 'Chamber', 'Crank', 'Valvetrain', 'Timing'].indexed) {
       await _tap(tester, find.text(label).first);
@@ -489,19 +490,20 @@ void main() {
       expect(engine.calls.last.arguments, {'part': id, 'visible': false});
     }
     expect(engine.snapshot['visibleMask'], 0);
+    Navigator.of(tester.element(find.text('Camera · Timing'))).pop();
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('open-settings')));
     await tester.pumpAndSettle();
-    expect(find.text('Render quality · Autophagy'), findsOneWidget);
+    expect(find.text('Render quality · Low'), findsOneWidget);
     await tester.tap(find.text('Adaptive resolution'));
     await tester.pumpAndSettle();
     expect(engine.snapshot['resolutionScaleLocked'], true);
-    await tester.tap(find.text('Done'));
-    await tester.pumpAndSettle();
-    await _tap(tester, find.text('Test'));
-    await _tap(tester, find.byKey(const Key('test-device')));
+    await _tap(tester, find.byKey(const Key('settings-device')));
     await _tap(tester, find.text('Show diagnostics'));
     expect(find.text('60 fps'), findsOneWidget);
-    expect(find.descendant(of: find.byType(EngineControlsPanel), matching: find.byType(MonitoringOverlay)), findsOneWidget);
+    expect(find.byType(MonitoringOverlay), findsOneWidget);
+    Navigator.of(tester.element(find.byType(MonitoringOverlay))).pop();
+    await tester.pumpAndSettle();
     final view = find.byType(EngineRendererView);
     final before = tester.state(view);
     tester.view.physicalSize = const Size(568, 320);
@@ -516,12 +518,11 @@ void main() {
     await _tap(tester, find.byType(Slider));
     expect(engine.calls.last.method, 'setRpm');
     expect(engine.calls.last.arguments['activeOnly'], isTrue);
-    await _tap(tester, find.text('Test'));
-    await _tap(tester, find.byKey(const Key('test-faults')));
+    await _tap(tester, find.text('Lab'));
+    await _tap(tester, find.byKey(const Key('lab-what-if')));
     await _tap(tester, find.text('Cold reset'));
     expect(engine.calls.last.method, 'resetCold');
-    await _tap(tester, find.text('Explore'));
-    await _tap(tester, find.byKey(const Key('explore-trace')));
+    await _tap(tester, find.byKey(const Key('lab-gauges')));
     expect(find.textContaining('Waiting for a complete'), findsOneWidget);
     await _tap(tester, find.text('Run'));
     await tester.ensureVisible(find.byType(Slider));

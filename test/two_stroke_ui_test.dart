@@ -189,7 +189,7 @@ void main() {
     await tester.tap(find.text('Pause'));
     await tester.pumpAndSettle();
     expect(snapshot['paused'], true);
-    await tester.tap(find.text('Explore'));
+    await tester.tap(find.text('Lab'));
     await tester.pumpAndSettle();
     final poseSlider = find.byKey(const Key('pose'));
     await tester.ensureVisible(poseSlider);
@@ -201,9 +201,9 @@ void main() {
     expect(calls.last.method, 'setCylinderAngleDegrees');
     expect(calls.last.arguments, {'slot': 0, 'degrees': 360.0});
 
-    await tester.ensureVisible(find.byKey(const Key('explore-readings')));
+    await tester.ensureVisible(find.byKey(const Key('lab-gauges')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('explore-readings')));
+    await tester.tap(find.byKey(const Key('lab-gauges')));
     await tester.pumpAndSettle();
     expect(find.text('Manual pose · Geometry only'), findsOneWidget);
     expect(find.textContaining('Thermodynamics frozen'), findsOneWidget);
@@ -220,11 +220,11 @@ void main() {
     await tester.tap(find.text('Run'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('Unmute engine sound'), findsOneWidget);
-    await tester.tap(find.text('Explore'));
+    await tester.tap(find.text('Lab'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.byKey(const Key('explore-readings')));
+    await tester.ensureVisible(find.byKey(const Key('lab-gauges')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('explore-readings')));
+    await tester.tap(find.byKey(const Key('lab-gauges')));
     await tester.pumpAndSettle();
     expect(find.text('60 × 80 mm'), findsOneWidget);
     expect(find.text('226.19 cc'), findsOneWidget);
@@ -240,11 +240,11 @@ void main() {
     expect(calls.where((c) => c.method == 'setAudioEnabled'), hasLength(1));
     expect(find.text('Two-stroke'), findsNothing);
     expect(tester.widget<Slider>(find.byType(Slider)).min, 1000);
-    await tester.tap(find.text('Explore'));
+    await tester.tap(find.text('Lab'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.byKey(const Key('explore-readings')));
+    await tester.ensureVisible(find.byKey(const Key('lab-gauges')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('explore-readings')));
+    await tester.tap(find.byKey(const Key('lab-gauges')));
     await tester.pumpAndSettle();
     for (final text in [
       'Cylinder & crankcase', 'Crankcase pressure', '0.86 bar abs',
