@@ -191,12 +191,15 @@ inline constexpr double kPipeStingerFrac = 0.16;
 inline constexpr double kPipeTunedFrac = kPipeHeaderFrac + kPipeDiffuserFrac +
     kPipeBellyFrac + 0.5 * kPipeBaffleFrac;
 
-inline Geometry2T MakeGeometry2T(const EngineConfig& config) {
+inline Geometry2T MakeGeometry2T(const EngineConfig& config,
+                                 double baseDeltaMm = 0.0,
+                                 double headDeltaMm = 0.0) {
     const auto cfg = config.Clamped();
     Geometry2T g;
     constexpr double pi = 3.14159265358979323846;
+    const bool hasGasketShift = std::abs(baseDeltaMm) > 1e-6 || std::abs(headDeltaMm) > 1e-6;
     // Exact stock values first, so unchanged dimensions stay bit-identical.
-    if (!cfg.StockDimensions()) {
+    if (!cfg.StockDimensions() || hasGasketShift) {
         g.bore = cfg.bore;
         g.stroke = cfg.stroke;
         g.rod = cfg.rod;
@@ -229,6 +232,33 @@ inline Geometry2T MakeGeometry2T(const EngineConfig& config) {
         constexpr double stockDisp = 124.81704692344927;
         g.caseMinCc = reed::caseMinCc * g.displacementCc / stockDisp;
         g.reedLift = cfg.reedLift;
+        if (hasGasketShift) {
+            // Base gasket raises/lowers the entire cylinder barrel: shifts port
+            // roofs, squish/chamber roof, clearance volume and crankcase volume.
+            // Head gasket shifts only the chamber roof & clearance volume.
+            g.exhaustRoofY = std::clamp(g.exhaustRoofY + baseDeltaMm, g.portBottomY + 2.0, g.crownY - 1.5);
+            g.transferRoofY = std::clamp(g.transferRoofY + baseDeltaMm, g.portBottomY + 1.0, g.exhaustRoofY - 1.0);
+            g.portBottomY += baseDeltaMm;
+            g.exhaustRoof = g.crownY - g.exhaustRoofY;
+            g.transferRoof = g.crownY - g.transferRoofY;
+            const auto invertSweptDeg = [&](double targetMm) {
+                double lo = 0.0, hi = pi;
+                for (int k = 0; k < 16; ++k) {
+                    const double mid = 0.5 * (lo + hi);
+                    const double lat = g.radius * std::sin(mid);
+                    const double s = g.radius * (1.0 - std::cos(mid)) + g.rod -
+                        std::sqrt(std::max(0.0, g.rod * g.rod - lat * lat));
+                    if (s < targetMm) lo = mid; else hi = mid;
+                }
+                return 0.5 * (lo + hi) * 180.0 / pi;
+            };
+            g.exhaustTiming = invertSweptDeg(g.exhaustRoof);
+            g.transferTiming = invertSweptDeg(g.transferRoof);
+            g.chamberRoofY = std::max(g.crownY + 0.25, g.chamberRoofY + baseDeltaMm + headDeltaMm);
+            g.clearanceCc = std::max(0.5, (g.chamberRoofY - g.crownY) * g.areaMm2 / 1000.0);
+            g.compression = (g.displacementCc + g.clearanceCc) / g.clearanceCc;
+            g.caseMinCc = std::max(50.0, g.caseMinCc + baseDeltaMm * g.areaMm2 / 1000.0);
+        }
         g.chamberHeightMm = g.chamberRoofY - g.crownY;
         // A bore above the reference casting or a raised crown/damper stroke needs
         // a matching procedural outer shell. Smaller customs keep the stock GLB

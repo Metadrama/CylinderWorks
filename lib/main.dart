@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import 'native/engine_renderer_bindings.dart';
 import 'native/engine_renderer_view.dart';
+import 'ui/bench_specs.dart';
 import 'ui/camera_controls.dart';
 import 'ui/console_companion.dart';
 import 'ui/engine_controls.dart';
@@ -257,6 +258,17 @@ class _EngineRendererScreenState extends State<EngineRendererScreen> {
                                     )),
                                     TextButton(
                                       onPressed: () {
+                                        final tab = switch (part) {
+                                          0 || 4 => 1, // Crank / Reed -> Seals & Gaskets
+                                          6 => 2,      // Gas -> Fuel & Oil
+                                          _ => 0,      // Piston / Rod / Housing / Ports -> Top-End
+                                        };
+                                        showBenchSpecsSheet(context, initialTab: tab);
+                                      },
+                                      child: const Text('Specs'),
+                                    ),
+                                    TextButton(
+                                      onPressed: () {
                                         _controlsKey.currentState?.isolatePart(isolated ? null : part);
                                         setState(() {});
                                       },
@@ -455,6 +467,22 @@ class _SpatialWorkbenchDock extends StatelessWidget {
                             foregroundColor: cutActive || cutSliderOpen ? InkTone.accent : InkTone.ink,
                           ),
                           icon: const Icon(Icons.content_cut_rounded, size: 19),
+                        ),
+                      ),
+                      Tooltip(
+                        message: 'Parts, rubber seals, fuel RON & 2T oil',
+                        child: IconButton(
+                          key: const Key('workbench-parts-specs'),
+                          onPressed: () => showBenchSpecsSheet(context, initialTab: 0),
+                          icon: const Icon(Icons.handyman_outlined, size: 19, color: InkTone.ink),
+                        ),
+                      ),
+                      Tooltip(
+                        message: 'Shop diagnostics (compression, leak-down, case test)',
+                        child: IconButton(
+                          key: const Key('workbench-shop-tools'),
+                          onPressed: () => showBenchSpecsSheet(context, initialTab: 3),
+                          icon: const Icon(Icons.speed_rounded, size: 19, color: InkTone.accent),
                         ),
                       ),
                       const Spacer(),

@@ -1010,6 +1010,28 @@ void ControlsHandler(FlMethodChannel* /*channel*/, FlMethodCall* call, gpointer 
         Respond(call, fl_value_new_int(part));
         return;
     }
+    if (g_strcmp0(method, "setAssemblyJson") == 0) {
+        FlValue* v = (args && fl_value_get_type(args) == FL_VALUE_TYPE_MAP)
+            ? fl_value_lookup_string(args, "json") : nullptr;
+        if (v && fl_value_get_type(v) == FL_VALUE_TYPE_STRING) {
+            core.SetAssemblyJson(fl_value_get_string(v));
+        }
+        Respond(call, fl_value_new_string(core.GetAssemblyJson().c_str()));
+        return;
+    }
+    if (g_strcmp0(method, "getAssemblyJson") == 0) {
+        Respond(call, fl_value_new_string(core.GetAssemblyJson().c_str()));
+        return;
+    }
+    if (g_strcmp0(method, "servicePart") == 0) {
+        core.ServicePart(static_cast<int>(ArgDouble(args, "action", 0.0)));
+        Respond(call, BuildControls(host));
+        return;
+    }
+    if (g_strcmp0(method, "runShopDiagnostics") == 0) {
+        Respond(call, fl_value_new_string(core.RunShopDiagnosticsJson().c_str()));
+        return;
+    }
 
     g_autoptr(FlMethodResponse) response =
         FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());

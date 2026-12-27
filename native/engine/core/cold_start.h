@@ -1,6 +1,7 @@
 #pragma once
 #include "audio_source.h"
 #include "engine_config.h"
+#include "engine_spec.h"
 #include "exhaust_pipe.h"
 #include <array>
 #include <cstdint>
@@ -96,8 +97,11 @@ struct Cylinder2T {
     double peak = 0, lastPeak = 0;
     std::array<double, 145> trace{};
     StartTelemetry data{};
-    double headTempK = 293.15, wear = 0, fouling = 0;
+    double headTempK = 293.15, pistonTempK = 293.15, wear = 0, fouling = 0;
     double knockDamage = 0, overRevDamage = 0, heatDamage = 0;
+    double sealWear = 0, gasketDamage = 0;
+    double livePtwClearanceMm = 0.055, liveRingGapMm = 0.28, pinchDragNm = 0;
+    int seizureCause = 0;
     int knocks = 0;
     uint32_t sparkRng = 0x9e3779b9u;
     // Coupled 1D expansion chamber and per-cycle scavenging bookkeeping.
@@ -158,6 +162,15 @@ public:
     // Fixed running air opening (0..1, nominal .5), separate from rider travel.
     void SetIdle(bool mechanical, double screw);
     void SetTune(const EngineTune& tune);
+    void SetSpec(const EngineAssemblySpec& spec);
+    const EngineAssemblySpec& Spec() const { return spec_; }
+    // Granular per-part service: 0=Full rebuild, 1=Swap rings, 2=Hone bore,
+    // 3=Replace piston, 4=Replace crank seals, 5=Replace gaskets,
+    // 6=Clean/replace spark plug, 7=Age +10 h bench soak.
+    void ServicePart(int action);
+    // Native shop diagnostics: cranking compression test, closed-TDC leak-down,
+    // and 2T crankcase pressure hold test.
+    ShopDiagnostics RunDiagnostics() const;
     void SetBrake(double nm);
     // Brake capacity scales with swept volume above the 125 cc reference.
     double BrakeLimit() const {
@@ -259,6 +272,7 @@ private:
 
     // Configured geometry and persistent thermal/wear state.
     EngineConfig config_{};
+    EngineAssemblySpec spec_{};
     Geometry2T geom_{};
     double headTempK_ = 293.15, wear_ = 0, fouling_ = 0;
     double knockDamage_ = 0, overRevDamage_ = 0, heatDamage_ = 0;

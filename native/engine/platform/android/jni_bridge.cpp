@@ -481,6 +481,35 @@ Java_com_example_cylinderworks_engine_NativeBridge_nativePickPart(JNIEnv*, jclas
     return -1;
 }
 
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetAssemblyJson(JNIEnv* env, jclass, jlong handle, jstring json) {
+    auto* renderer = FromHandle(handle);
+    if (!renderer || !json) return;
+    const char* chars = env->GetStringUTFChars(json, nullptr);
+    if (!chars) return;
+    renderer->SetAssemblyJson(std::string(chars));
+    env->ReleaseStringUTFChars(json, chars);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeGetAssemblyJson(JNIEnv* env, jclass, jlong handle) {
+    auto* renderer = FromHandle(handle);
+    if (!renderer) return env->NewStringUTF("{}");
+    return env->NewStringUTF(renderer->GetAssemblyJson().c_str());
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeServicePart(JNIEnv*, jclass, jlong handle, jint action) {
+    if (auto* renderer = FromHandle(handle)) renderer->ServicePart(action);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeRunShopDiagnostics(JNIEnv* env, jclass, jlong handle) {
+    auto* renderer = FromHandle(handle);
+    if (!renderer) return env->NewStringUTF("{}");
+    return env->NewStringUTF(renderer->RunShopDiagnosticsJson().c_str());
+}
+
 JNIEXPORT jobject JNICALL
 Java_com_example_cylinderworks_engine_NativeBridge_nativeGetControls(JNIEnv* env, jclass /*clazz*/, jlong handle) {
     auto* renderer = FromHandle(handle);

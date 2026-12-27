@@ -321,6 +321,16 @@ class MainActivity : FlutterActivity() {
 						)
 						result.success(part)
 					}
+					"setAssemblyJson" -> {
+						val json = call.argument<String>("json") ?: "{}"
+						result.success(controller.setAssemblyJson(json))
+					}
+					"getAssemblyJson" -> result.success(controller.getAssemblyJson())
+					"servicePart" -> {
+						controller.servicePart((call.argument<Number>("action") ?: 0).toInt())
+						result.success(controller.controls())
+					}
+					"runShopDiagnostics" -> result.success(controller.runShopDiagnostics())
 					"orbit" -> {
 						controller.orbit(
 							(call.argument<Number>("dx") ?: 0).toFloat(),

@@ -117,6 +117,16 @@ public:
     double BrakeLimit() const { return sim_.BrakeLimit(); }
     void Rebuild();
     void ResetCold();
+    void SetAssemblyJson(const std::string& json) {
+        sim_.SetSpec(EngineAssemblySpec::FromJson(json));
+        geometryDirty_ = true;
+    }
+    std::string GetAssemblyJson() const { return sim_.Spec().ToJson(); }
+    void ServicePart(int action) {
+        sim_.ServicePart(action);
+        RememberHealth();
+    }
+    std::string RunShopDiagnosticsJson() const { return sim_.RunDiagnostics().ToJson(); }
     void SetPaused(bool paused);
     void SetTimeScale(float scale);
     // Non-owning; detach with nullptr before destroying the sink.

@@ -408,16 +408,29 @@ void ColdStart::AdvancePull() {
 }
 
 double ColdStart::ShaftStep(double dt, double gasTorque, double current) {
-    const double drag = dryFriction * (1 + .7 * (engineId_ ? MaxWear2T() : wear_));
+    double drag = dryFriction * (1 + .7 * (engineId_ ? MaxWear2T() : wear_));
+    double visc = viscousFriction;
+    if (engineId_ == 1 && !spec_.IsStockDefault()) {
+        double meanTemp = 0.0, pinch = 0.0;
+        for (int i = 0; i < cylinderCount_; ++i) {
+            meanTemp += cyl_[i].headTempK;
+            pinch += cyl_[i].pinchDragNm;
+        }
+        meanTemp /= std::max(1, cylinderCount_);
+        const double oilF = spec_.oil.FrictionMultiplier(meanTemp);
+        const double ringF = spec_.topEnd.RingFrictionMultiplier();
+        drag = drag * (0.55 + 0.45 * ringF) * oilF + pinch;
+        visc *= oilF;
+    }
     // Lab starter is sized to swept volume like a production unit: a 573 cc
     // single needs more cranking torque than the 125 cc reference. Current
     // remains the 20:1 electrical model above.
     const double starterScale = engineId_ == 1
         ? std::max(1.0, geom_.displacementCc / rd::displacementCc) : 1.0;
-    const double torque = gasTorque + .34 * current * starterScale - viscousFriction * omega_;
+    const double torque = gasTorque + .34 * current * starterScale - visc * omega_;
     const double speed = std::max(0., omega_ + (torque - drag - data_.brakeNm) * dt / inertia);
     // Integrate engine output at the shaft, excluding starter and external load.
-    meter_.work += (gasTorque - viscousFriction * omega_ - drag) * (omega_ + speed) * .5 * dt;
+    meter_.work += (gasTorque - visc * omega_ - drag) * (omega_ + speed) * .5 * dt;
     return speed;
 }
 
@@ -561,6 +574,10 @@ void ColdStart::ResetCold() {
     fresh.dryFriction = dryFriction;
     fresh.viscousFriction = viscousFriction;
     fresh.focusCylinder_ = focusCylinder_;
+    fresh.spec_ = spec_;
+    if (engineId_ == 1 && (!spec_.gaskets.IsStock())) {
+        fresh.geom_ = MakeGeometry2T(config_, spec_.gaskets.BaseDeltaMm(), spec_.gaskets.HeadDeltaMm());
+    }
     if (engineId_ == 1) {
         for (int i = 0; i < cylinderCount_; ++i) {
             fresh.cyl_[i].wear = cyl_[i].wear;
@@ -569,6 +586,10 @@ void ColdStart::ResetCold() {
             fresh.cyl_[i].knockDamage = cyl_[i].knockDamage;
             fresh.cyl_[i].overRevDamage = cyl_[i].overRevDamage;
             fresh.cyl_[i].heatDamage = cyl_[i].heatDamage;
+            fresh.cyl_[i].sealWear = cyl_[i].sealWear;
+            fresh.cyl_[i].gasketDamage = cyl_[i].gasketDamage;
+            fresh.cyl_[i].livePtwClearanceMm = spec_.topEnd.coldClearanceMm;
+            fresh.cyl_[i].liveRingGapMm = spec_.topEnd.EffectiveColdEndGapMm(fresh.geom_.bore);
             fresh.cyl_[i].lambda = cyl_[i].lambda;
             fresh.cyl_[i].charge = cyl_[i].charge;
         }
@@ -589,11 +610,176 @@ void ColdStart::Rebuild() {
     // A rebuild renews rings, bore, plug and head: all health damage is cleared.
     // Remove the injected condition too, so a new plug or rings stay new.
     const auto tune = tune_;
+    const auto spec = spec_;
     const bool mechanical = data_.mechanicalIdle;
     const double screw = data_.idleScrew;
     *this = ColdStart(engineId_, config_);
     SetTune(tune);
+    SetSpec(spec);
     SetIdle(mechanical, screw);
+}
+
+void ColdStart::SetSpec(const EngineAssemblySpec& spec) {
+    const auto next = spec.Clamped();
+    const bool gasketChanged =
+        std::abs(next.gaskets.BaseDeltaMm() - spec_.gaskets.BaseDeltaMm()) > 1e-6 ||
+        std::abs(next.gaskets.HeadDeltaMm() - spec_.gaskets.HeadDeltaMm()) > 1e-6;
+    spec_ = next;
+    if (engineId_ == 1) {
+        if (gasketChanged) {
+            geom_ = MakeGeometry2T(config_, spec_.gaskets.BaseDeltaMm(), spec_.gaskets.HeadDeltaMm());
+        }
+        for (int i = 0; i < cylinderCount_; ++i) {
+            auto& c = cyl_[i];
+            const double dTBore = std::max(0.0, c.headTempK - t0);
+            const double dTSkirt = 0.55 * std::max(0.0, c.pistonTempK - t0);
+            const double dTRing = 0.72 * std::max(0.0, c.pistonTempK - t0);
+            const double boreWearMm = c.wear * 0.08;
+            c.livePtwClearanceMm = spec_.topEnd.coldClearanceMm +
+                geom_.bore * (spec_.topEnd.BoreCte() * dTBore - spec_.topEnd.PistonCte() * dTSkirt) +
+                boreWearMm;
+            c.liveRingGapMm = spec_.topEnd.EffectiveColdEndGapMm(geom_.bore) +
+                pi * geom_.bore * (spec_.topEnd.BoreCte() * dTBore - spec_.topEnd.RingCte() * dTRing) +
+                pi * boreWearMm;
+        }
+    }
+}
+
+void ColdStart::ServicePart(int action) {
+    if (action == 0) {
+        Rebuild();
+        return;
+    }
+    if (engineId_ != 1) {
+        if (action == 6) fouling_ = 0.0;
+        else if (action == 1 || action == 2 || action == 3) wear_ = 0.0;
+        return;
+    }
+    for (int i = 0; i < cylinderCount_; ++i) {
+        auto& c = cyl_[i];
+        switch (action) {
+            case 1: // Swap rings only (clears ring wear portion, matches bore size)
+                spec_.topEnd.ringNominalBoreMm = 0.0;
+                c.wear *= 0.25;
+                c.seizureCause = 0;
+                break;
+            case 2: // Hone bore (clears glazing/bore wear)
+                c.wear *= 0.35;
+                c.heatDamage *= 0.4;
+                c.seizureCause = 0;
+                break;
+            case 3: // Replace piston (clears piston scuff/seizure)
+                c.heatDamage = 0.0;
+                c.knockDamage = 0.0;
+                c.pinchDragNm = 0.0;
+                c.seizureCause = 0;
+                if (state_ == RunState::Failed) state_ = RunState::Stopped;
+                break;
+            case 4: // Replace crank seals
+                c.sealWear = 0.0;
+                break;
+            case 5: // Replace gaskets & re-torque evenly
+                c.gasketDamage = 0.0;
+                spec_.gaskets.headTorqueNm = 24.0;
+                spec_.gaskets.headTorqueSpreadPct = 0.0;
+                break;
+            case 6: // Clean / replace spark plug
+                c.fouling = 0.0;
+                if (data_.fault == 6) data_.fault = 0;
+                break;
+            case 7: { // Age +10 h bench soak at moderate load/temp (accelerates lab study)
+                constexpr double soakSec = 36000.0; // 10 hours
+                const double soakTempK = 395.0;     // ~122 C hot running head
+                const double sealTempK = t0 + 0.38 * (soakTempK - t0) + 18.0;
+                c.sealWear = std::min(1.0, c.sealWear +
+                    spec_.seals.DegradationPerSec(sealTempK, 6500.0, spec_.fuel.ethanolPct) * soakSec);
+                const double wearRate = 2.2e-6 * spec_.oil.WearMultiplier(soakTempK) *
+                    spec_.topEnd.RingWearRateMultiplier();
+                c.wear = std::min(1.0, c.wear + wearRate * soakSec);
+                c.fouling = std::min(1.0, c.fouling +
+                    spec_.oil.FoulingRatePerSec(375.0) * 60.0);
+                break;
+            }
+            default: break;
+        }
+    }
+    SetSpec(spec_);
+}
+
+ShopDiagnostics ColdStart::RunDiagnostics() const {
+    ShopDiagnostics out{};
+    const int slot = engineId_ == 1 ? focusCylinder_ : 0;
+    const double wear = engineId_ == 1 ? cyl_[slot].wear : wear_;
+    const double sealWear = engineId_ == 1 ? cyl_[slot].sealWear : 0.0;
+    const double gasketDmg = engineId_ == 1 ? cyl_[slot].gasketDamage : 0.0;
+    const double liveGap = engineId_ == 1 ? cyl_[slot].liveRingGapMm : 0.28;
+    out.pistonTempK = engineId_ == 1 ? cyl_[slot].pistonTempK : headTempK_;
+    out.livePtwClearanceMm = engineId_ == 1 ? cyl_[slot].livePtwClearanceMm : 0.055;
+    out.liveRingGapMm = liveGap;
+    out.sealWear = sealWear;
+    out.gasketDamage = gasketDmg;
+    out.seizureCause = engineId_ == 1 ? cyl_[slot].seizureCause : 0;
+
+    // 1. Analytical Leak-Down Test at closed TDC (2T: 0 deg, 4T: 360 deg).
+    // Standard 1.0 mm master orifice (Cd=0.62 -> A_ref = 0.487 mm^2) at 6.89 bar gauge.
+    const double pSupply = p0 + 6.89e5;
+    const double aMaster = 0.487e-6; // m^2
+    const double sealFactor = std::max(0.0, (wear - 0.05) / 0.95);
+    const double boreScale = engineId_ == 1 ? (geom_.bore / rd::bore) : 1.0;
+    double aRings = sealFactor * 14e-6 * boreScale * boreScale;
+    if (engineId_ == 1 && !spec_.IsStockDefault()) {
+        aRings += spec_.topEnd.EndGapBlowbyAreaMm2(liveGap) * 1e-6;
+    }
+    const double aHead = (engineId_ == 1 && !spec_.IsStockDefault())
+        ? spec_.gaskets.HeadLeakAreaMm2(gasketDmg) * 1e-6 : 0.0;
+    const double aTotal = aRings + aHead;
+    if (aTotal <= 1e-12) {
+        out.leakDownPct = 1.5; // nominal healthy ring-gap baseline
+        out.ringLeakPct = 1.5;
+        out.headGasketLeakPct = 0.0;
+    } else {
+        double lo = p0, hi = pSupply;
+        for (int k = 0; k < 24; ++k) {
+            const double mid = 0.5 * (lo + hi);
+            const double qIn = Transfer(pSupply, mid, t0, aMaster, 1.0);
+            const double qOut = Transfer(mid, p0, t0, aTotal, 1.0);
+            if (qIn > qOut) lo = mid; else hi = mid;
+        }
+        const double pEq = 0.5 * (lo + hi);
+        const double pct = std::clamp((1.0 - (pEq - p0) / (pSupply - p0)) * 100.0, 1.5, 100.0);
+        out.leakDownPct = pct;
+        out.ringLeakPct = pct * (aRings / aTotal);
+        out.headGasketLeakPct = pct * (aHead / aTotal);
+    }
+
+    // 2. 2T Crankcase Pressure Hold Test (0.50 bar -> 0.35 bar gauge).
+    const double aCaseLeakMm2 = ElastomerSpec::AirLeakAreaMm2(sealWear);
+    out.caseLeakAreaMm2 = aCaseLeakMm2;
+    if (aCaseLeakMm2 <= 1e-6) {
+        out.caseHoldSec = 60.0;
+        out.casePass = true;
+    } else {
+        const double vCaseM3 = engineId_ == 1 ? geom_.CaseVolume(0.0) : 3e-4;
+        const double tau = vCaseM3 / (aCaseLeakMm2 * 1e-6 * 170.0);
+        out.caseHoldSec = std::clamp(tau * 0.357, 0.1, 60.0);
+        out.casePass = out.caseHoldSec >= 10.0;
+    }
+
+    // 3. Real Cranking Compression Test (cloned ColdStart, WOT, fuel/spark cut, ~6 revs).
+    ColdStart probe = *this;
+    probe.ResetCold();
+    probe.data_.fault = 2; // no spark
+    probe.SetRpm(1200.0);
+    probe.SetThrottle(1.0);
+    double peakAbsBar = 1.01325;
+    for (int i = 0; i < 420; ++i) {
+        probe.Advance(1.0 / 300.0);
+        const double pBar = probe.Telemetry().pressureBar;
+        if (pBar > peakAbsBar) peakAbsBar = pBar;
+    }
+    out.compressionBar = std::max(0.0, peakAbsBar - 1.01325);
+    out.compressionPsi = out.compressionBar * 14.5038;
+    return out;
 }
 
 void ColdStart::SetCylinderHealth(int slot, double wear, double fouling, int knocks,
@@ -956,7 +1142,10 @@ void ColdStart::Exchange2T(Cylinder2T& c, double dt, double phase) {
             const double main = slide * slide * (3 - 2 * slide);
             const double jet = state_ == RunState::Cranking ? 1 :
                 (tune_.pilotPct + main * (tune_.mainPct - tune_.pilotPct)) / 100;
-            const double dmFuel = fuelled ? dm * enrichment / stoich * starvation * jet : 0.0;
+            const double fuelScale = spec_.IsStockDefault() ? 1.0
+                : spec_.oil.FuelDisplacementFactor() * spec_.fuel.DensityRatio();
+            const double dmFuel = fuelled
+                ? dm * enrichment / stoich * starvation * jet * fuelScale : 0.0;
             meter_.air += dm;
             meter_.fuel += dmFuel;
             c.caseAir += dm;
@@ -967,17 +1156,52 @@ void ColdStart::Exchange2T(Cylinder2T& c, double dt, double phase) {
         }
     }
 
-    // Blow-by past worn rings: while the cylinder is above crankcase pressure,
-    // charge leaks past the rings into the case, lowering trapped compression
-    // and diluting the crankcase mixture. Uses smooth implicit relaxation so
-    // large leak orifices stay unconditionally stable near TDC at low RPM.
+    // Crankcase elastomer seal air leak (bidirectional pCase <-> ambient p0).
+    const double sealLeakMm2 = ElastomerSpec::AirLeakAreaMm2(c.sealWear);
+    if (sealLeakMm2 > 1e-6 && c.caseMass > 1e-12) {
+        const double pCaseNow = (gammaGas - 1) * c.caseEnergy / vCase;
+        const double area = sealLeakMm2 * 1e-6;
+        if (p0 > pCaseNow) {
+            const double slope = (gammaGas - 1) * cp * t0 / vCase;
+            const double cap = (p0 - pCaseNow) / slope;
+            const double dmExp = Transfer(p0, pCaseNow, t0, area, dt);
+            const double dm = std::min(cap > 1e-18 ? cap * (1.0 - std::exp(-dmExp / cap)) : 0.0,
+                                       c.caseMass * 0.5);
+            if (dm > 0) {
+                c.caseAir += dm;
+                c.caseMass += dm;
+                c.caseEnergy += dm * cp * t0;
+                pCase = (gammaGas - 1) * c.caseEnergy / vCase;
+            }
+        } else if (pCaseNow > p0) {
+            const double donorT = c.caseEnergy / (c.caseMass * cv);
+            const double slope = (gammaGas - 1) * cp * donorT / vCase;
+            const double cap = (pCaseNow - p0) / slope;
+            const double dmExp = Transfer(pCaseNow, p0, donorT, area, dt);
+            const double dm = std::min(cap > 1e-18 ? cap * (1.0 - std::exp(-dmExp / cap)) : 0.0,
+                                       c.caseMass * 0.5);
+            if (dm > 0) {
+                const double fAir = std::clamp(c.caseAir / c.caseMass, 0.0, 1.0);
+                const double fFuel = std::clamp(c.caseFuel / c.caseMass, 0.0, 1.0);
+                c.caseMass -= dm;
+                c.caseAir = std::max(0.0, c.caseAir - dm * fAir);
+                c.caseFuel = std::max(0.0, c.caseFuel - dm * fFuel);
+                c.caseEnergy -= dm * cp * donorT;
+                pCase = (gammaGas - 1) * c.caseEnergy / vCase;
+            }
+        }
+    }
+
+    // Blow-by past worn or oversized-gap rings into crankcase.
     const double seal = std::max(0.0, (c.wear - 0.05) / 0.95);
-    if (seal > 0 && c.mass > 1e-12) {
+    const double gapLeakMm2 = spec_.IsStockDefault() ? 0.0
+        : spec_.topEnd.EndGapBlowbyAreaMm2(c.liveRingGapMm);
+    if ((seal > 0 || gapLeakMm2 > 0) && c.mass > 1e-12) {
         const double pCylNow = (gammaGas - 1) * c.energy / vCyl;
         const double pCaseNow = (gammaGas - 1) * c.caseEnergy / vCase;
         if (pCylNow > pCaseNow) {
             const double leakArea = seal * 14e-6 *
-                (geom_.bore / rd::bore) * (geom_.bore / rd::bore);
+                (geom_.bore / rd::bore) * (geom_.bore / rd::bore) + gapLeakMm2 * 1e-6;
             const double donorT = c.energy / (c.mass * cv);
             const double slope = (gammaGas - 1) * cp * donorT * (1 / vCyl + 1 / vCase);
             const double dP = pCylNow - pCaseNow;
@@ -999,6 +1223,30 @@ void ColdStart::Exchange2T(Cylinder2T& c, double dt, double phase) {
                 c.caseEnergy += dm * cp * donorT;
                 pCyl = (gammaGas - 1) * c.energy / vCyl;
                 pCase = (gammaGas - 1) * c.caseEnergy / vCase;
+            }
+        }
+    }
+
+    // Head gasket leak (cylinder <-> ambient p0, distinct from crankcase blow-by).
+    const double headLeakMm2 = spec_.IsStockDefault() ? 0.0
+        : spec_.gaskets.HeadLeakAreaMm2(c.gasketDamage);
+    if (headLeakMm2 > 1e-6 && c.mass > 1e-12) {
+        const double pCylNow = (gammaGas - 1) * c.energy / vCyl;
+        if (pCylNow > p0) {
+            const double donorT = c.energy / (c.mass * cv);
+            const double slope = (gammaGas - 1) * cp * donorT / vCyl;
+            const double cap = (pCylNow - p0) / slope;
+            const double dmExp = Transfer(pCylNow, p0, donorT, headLeakMm2 * 1e-6, dt);
+            const double dm = std::min(cap > 1e-18 ? cap * (1.0 - std::exp(-dmExp / cap)) : 0.0,
+                                       c.mass * 0.5);
+            if (dm > 0) {
+                const double fAir = std::clamp(c.air / c.mass, 0.0, 1.0);
+                const double fFuel = std::clamp(c.fuel / c.mass, 0.0, 1.0);
+                c.mass -= dm;
+                c.air = std::max(0.0, c.air - dm * fAir);
+                c.fuel = std::max(0.0, c.fuel - dm * fFuel);
+                c.energy -= dm * cp * donorT;
+                pCyl = (gammaGas - 1) * c.energy / vCyl;
             }
         }
     }
@@ -1186,7 +1434,8 @@ void ColdStart::Spark2T(Cylinder2T& c) {
         }
     }
     c.data.spark = 1;
-    const double lambda = c.air / (stoich * std::max(c.fuel, 1e-15));
+    const double effStoich = spec_.IsStockDefault() ? stoich : spec_.fuel.StoichAfr();
+    const double lambda = c.air / (effStoich * std::max(c.fuel, 1e-15));
     c.lambda = lambda;
     const double pressureBar = (gammaGas - 1) * c.energy / geom_.Volume(c.angle) / 1e5;
     const double charge = (c.air + c.fuel) / std::max(c.mass, 1e-15);
@@ -1198,7 +1447,7 @@ void ColdStart::Spark2T(Cylinder2T& c) {
     else if (lambda > 1.35) data_.reason = data_.fault == 4 ? 13 : 4;
     if (data_.reason == 0) {
         const double completeness = std::clamp((charge - 0.30) / 0.35, 0.0, 1.0);
-        c.dose = completeness * std::min(c.fuel, c.air / stoich);
+        c.dose = completeness * std::min(c.fuel, c.air / effStoich);
         if (c.dose <= 0) {
             data_.reason = 5;
             ++data_.misses;
@@ -1408,11 +1657,14 @@ double ColdStart::MeanLambda2T() const {
 void ColdStart::CheckKnock(Cylinder2T& c) {
     if (!c.knockArmed || c.dose <= 0 || c.burnTime < 0.30 * c.duration) return;
     c.knockArmed = false;
-    // End-gas autoignition: high compression, a hot head, a lean mixture and
-    // high load promote knock; a rich mixture cools the charge and suppresses it.
     double index = 0.16 * (geom_.compression - 11.85) + (c.headTempK - 485.0) / 180.0
                  + 0.9 * (c.lambda - 1.0) + 0.35 * c.charge - 0.30;
     if (c.lambda < 0.9) index -= 1.2 * (0.9 - c.lambda);
+    if (!spec_.IsStockDefault()) {
+        index += (95.0 - spec_.fuel.ron) * 0.045;
+        index -= 0.004 * spec_.fuel.ethanolPct;
+        index += tune_.advanceDeg * 0.030;
+    }
     if (index <= 0) return;
     if (Roll(c) < std::min(1.0, index)) {
         ++c.knocks;
@@ -1428,10 +1680,29 @@ void ColdStart::UpdateHealth2T(Cylinder2T& c, double dt, double wallHeat) {
     else if (c.lambda < 0.92) chemistry = std::max(0.55, 1.0 - 1.6 * (0.92 - c.lambda));
     const double cooling = (2.2 + 0.0045 * rpm) * coolingFactor * (c.headTempK - t0);
     const double coupling = 2.6;
-    const double capacity = 320.0; // J/K per cylinder head/liner node
+    const double capacity = 320.0;
     c.headTempK = std::clamp(
         c.headTempK + (coupling * std::max(0.0, wallHeat) * chemistry - cooling) * dt / capacity,
         t0, 900.0);
+
+    // Fast piston thermal node (crown heats faster than barrel -> cold seizure physics).
+    const double pistonCap = 55.0 * (geom_.bore / rd::bore) * (geom_.bore / rd::bore);
+    const double pistonIn = 0.72 * std::max(0.0, wallHeat) * chemistry;
+    const double pistonOut = (11.0 + 0.0048 * rpm) * (c.pistonTempK - c.headTempK);
+    c.pistonTempK = std::clamp(
+        c.pistonTempK + (pistonIn - pistonOut) * dt / pistonCap,
+        t0, 950.0);
+
+    const double dTBore = std::max(0.0, c.headTempK - t0);
+    const double dTSkirt = 0.55 * std::max(0.0, c.pistonTempK - t0);
+    const double dTRing = 0.72 * std::max(0.0, c.pistonTempK - t0);
+    const double boreWearMm = c.wear * 0.08;
+    c.livePtwClearanceMm = spec_.topEnd.coldClearanceMm +
+        geom_.bore * (spec_.topEnd.BoreCte() * dTBore - spec_.topEnd.PistonCte() * dTSkirt) +
+        boreWearMm;
+    c.liveRingGapMm = spec_.topEnd.EffectiveColdEndGapMm(geom_.bore) +
+        pi * geom_.bore * (spec_.topEnd.BoreCte() * dTBore - spec_.topEnd.RingCte() * dTRing) +
+        pi * boreWearMm;
 
     if (c.knockDamage >= 1.0 || c.overRevDamage >= 1.0 || c.heatDamage >= 1.0) {
         if (state_ != RunState::Failed) {
@@ -1440,20 +1711,58 @@ void ColdStart::UpdateHealth2T(Cylinder2T& c, double dt, double wallHeat) {
         return;
     }
     const bool running = state_ == RunState::Running || state_ == RunState::Catching;
+    c.pinchDragNm = 0.0;
     if (running) {
+        if (!spec_.IsStockDefault()) {
+            if (c.livePtwClearanceMm < 0.008) {
+                const double severity = (0.008 - c.livePtwClearanceMm) / 0.008;
+                c.pinchDragNm += 12.0 * severity * severity;
+                c.heatDamage = std::min(1.0, c.heatDamage + dt * 0.9 * severity);
+                if (c.livePtwClearanceMm <= 0.0 || c.heatDamage >= 1.0) {
+                    c.seizureCause = c.headTempK < 395.0 ? 1 : 2;
+                    c.heatDamage = 1.0;
+                    Fail(11);
+                    return;
+                }
+            }
+            if (c.liveRingGapMm < 0.025) {
+                const double severity = (0.025 - c.liveRingGapMm) / 0.025;
+                c.pinchDragNm += 16.0 * severity * severity;
+                c.heatDamage = std::min(1.0, c.heatDamage + dt * 1.4 * severity);
+                if (c.liveRingGapMm <= 0.0 || c.heatDamage >= 1.0) {
+                    c.seizureCause = 3;
+                    c.heatDamage = 1.0;
+                    Fail(11);
+                    return;
+                }
+            }
+            const double sealTempK = t0 + 0.38 * (c.headTempK - t0) + 0.002 * rpm;
+            c.sealWear = std::min(1.0, c.sealWear +
+                spec_.seals.DegradationPerSec(sealTempK, rpm, spec_.fuel.ethanolPct) * dt);
+            if (spec_.gaskets.headTorqueNm < 18.0 || spec_.gaskets.headTorqueSpreadPct > 20.0) {
+                const double stress = std::max(0.0, (18.0 - spec_.gaskets.headTorqueNm) / 13.0) +
+                                      std::max(0.0, (spec_.gaskets.headTorqueSpreadPct - 20.0) / 40.0);
+                c.gasketDamage = std::min(1.0, c.gasketDamage + dt * 0.008 * stress * (rpm / 4000.0));
+            }
+        }
         if (c.headTempK > 543.15) {
             c.heatDamage = std::min(1.0, c.heatDamage + dt * (c.headTempK - 543.15) / 60.0);
-            if (c.heatDamage >= 1.0) { Fail(11); return; }
+            if (c.heatDamage >= 1.0) { c.seizureCause = 2; Fail(11); return; }
         }
         const double heatStress = 1.0 + 3.0 * std::max(0.0, c.lambda - 1.05) +
                                   2.5 * std::max(0.0, c.headTempK - 450.0) / 150.0;
         const double overFactor = 1.0 + 6.0 * std::max(0.0, rpm / CutRpm() - 0.90);
+        const double partWearMul = spec_.IsStockDefault() ? 1.0
+            : spec_.oil.WearMultiplier(c.headTempK) * spec_.topEnd.RingWearRateMultiplier();
         c.wear = std::min(1.0, c.wear + dt * (std::max(0.0, rpm) / 3000.0) *
-                                    heatStress * overFactor / 1000.0);
+                                    heatStress * overFactor * partWearMul / 1000.0);
         if (c.lambda < 0.85) {
             c.fouling = std::min(1.0, c.fouling + dt * (0.85 - c.lambda) * 0.04);
         } else if (c.lambda > 0.98 && c.headTempK > 430.0) {
             c.fouling = std::max(0.0, c.fouling - dt * 0.02);
+        }
+        if (!spec_.IsStockDefault()) {
+            c.fouling = std::min(1.0, c.fouling + dt * spec_.oil.FoulingRatePerSec(c.headTempK));
         }
     }
     if (rpm > CutRpm() * 0.95) {
@@ -1719,10 +2028,13 @@ void ColdStart::Step2T(double dt, AudioTick* audio) {
         c.data.spark = std::max(0.0, c.data.spark - dt / 0.0015);
         double burned = 0;
         if (c.dose > 0) {
+            const double effStoich = spec_.IsStockDefault() ? stoich : spec_.fuel.StoichAfr();
+            const double effHeat = spec_.IsStockDefault() ? heatPerKg
+                : heatPerKg * spec_.fuel.LhvRatio();
             const double before = BurnFraction(c.burnTime / c.duration);
             c.burnTime += dt;
             burned = std::min({c.dose * (BurnFraction(c.burnTime / c.duration) - before),
-                               c.fuel, c.air / stoich});
+                               c.fuel, c.air / effStoich});
             if (burned > 0) {
                 c.data.burnProgress = c.data.burn = std::min(1.0, c.data.burn + burned / c.dose);
                 if (c.firedEvent != c.doseEvent) {
@@ -1732,8 +2044,8 @@ void ColdStart::Step2T(double dt, AudioTick* audio) {
                 }
             }
             c.fuel -= burned;
-            c.air -= burned * stoich;
-            c.energy += heatPerKg * burned;
+            c.air -= burned * effStoich;
+            c.energy += effHeat * burned;
             if (c.burnTime >= c.duration) c.dose = 0;
         }
         q.burned = burned;

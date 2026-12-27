@@ -75,6 +75,10 @@ object EngineControlRegistry {
         fun setClipZ(z: Float)
         fun handCrank(deltaDegrees: Float)
         fun pickPart(nx: Float, ny: Float): Int
+        fun setAssemblyJson(json: String): String
+        fun getAssemblyJson(): String
+        fun servicePart(action: Int)
+        fun runShopDiagnostics(): String
 
         // Camera
         fun orbit(dx: Float, dy: Float)

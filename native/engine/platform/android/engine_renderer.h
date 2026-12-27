@@ -78,6 +78,10 @@ public:
     void SetClipZ(float z);
     void HandCrank(float deltaDegrees);
     int PickPart(float nx, float ny) const;
+    void SetAssemblyJson(const std::string& json);
+    std::string GetAssemblyJson() const;
+    void ServicePart(int action);
+    std::string RunShopDiagnosticsJson() const;
 
     void SetThermal(int status, float headroom);
     struct ControlsSnapshot {

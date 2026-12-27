@@ -278,6 +278,22 @@ class EngineRendererView(private val context: Context, private val lifecycle: Li
         override fun pickPart(nx: Float, ny: Float): Int =
             if (rendererHandle != 0L) NativeBridge.nativePickPart(rendererHandle, nx, ny) else -1
 
+        override fun setAssemblyJson(json: String): String {
+            if (rendererHandle == 0L) return "{}"
+            NativeBridge.nativeSetAssemblyJson(rendererHandle, json)
+            return NativeBridge.nativeGetAssemblyJson(rendererHandle)
+        }
+
+        override fun getAssemblyJson(): String =
+            if (rendererHandle != 0L) NativeBridge.nativeGetAssemblyJson(rendererHandle) else "{}"
+
+        override fun servicePart(action: Int) {
+            if (rendererHandle != 0L) NativeBridge.nativeServicePart(rendererHandle, action)
+        }
+
+        override fun runShopDiagnostics(): String =
+            if (rendererHandle != 0L) NativeBridge.nativeRunShopDiagnostics(rendererHandle) else "{}"
+
         override fun orbit(dx: Float, dy: Float) {
             if (rendererHandle != 0L) NativeBridge.nativeOrbit(rendererHandle, dx, dy)
         }
