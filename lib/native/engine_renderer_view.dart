@@ -25,7 +25,9 @@ const _kDiagnosticsChannel = MethodChannel('engine/diagnostics');
 ///     Touches arrive as normal Flutter gestures and are forwarded over the
 ///     `engine/controls` channel.
 class EngineRendererView extends StatefulWidget {
-  const EngineRendererView({super.key});
+  const EngineRendererView({super.key, this.onPartPicked});
+
+  final ValueChanged<int>? onPartPicked;
 
   @override
   State<EngineRendererView> createState() => _EngineRendererViewState();
@@ -39,7 +41,9 @@ class _EngineRendererViewState extends State<EngineRendererView> {
   double _lastScale = 1.0;
   Offset _lastFocal = Offset.zero;
   Offset _lastDrag = Offset.zero;
+  Offset _downPos = Offset.zero;
   bool _dragging = false;
+  bool _tapCandidate = false;
 
   @override
   void initState() {
@@ -162,11 +166,16 @@ class _EngineRendererViewState extends State<EngineRendererView> {
           behavior: HitTestBehavior.opaque,
           onPointerDown: (e) {
             _dragging = true;
+            _tapCandidate = true;
+            _downPos = e.localPosition;
             _lastDrag = e.localPosition;
             _lastFocal = e.localPosition;
           },
           onPointerMove: (e) {
             if (!_dragging) return;
+            if (_tapCandidate && (e.localPosition - _downPos).distance > 8.0) {
+              _tapCandidate = false;
+            }
             final d = e.localPosition - _lastDrag;
             _lastDrag = e.localPosition;
             _lastFocal = e.localPosition;
@@ -178,8 +187,22 @@ class _EngineRendererViewState extends State<EngineRendererView> {
               }
             }
           },
-          onPointerUp: (_) => _dragging = false,
-          onPointerCancel: (_) => _dragging = false,
+          onPointerUp: (e) {
+            final wasTap = _tapCandidate;
+            _dragging = false;
+            _tapCandidate = false;
+            if (wasTap && constraints.maxWidth > 0 && constraints.maxHeight > 0) {
+              final nx = (e.localPosition.dx / constraints.maxWidth).clamp(0.0, 1.0);
+              final ny = (e.localPosition.dy / constraints.maxHeight).clamp(0.0, 1.0);
+              _kControlsChannel.invokeMethod<int>('pickPart', {'nx': nx, 'ny': ny}).then((part) {
+                if (mounted && part != null) widget.onPartPicked?.call(part);
+              }).catchError((_) {});
+            }
+          },
+          onPointerCancel: (_) {
+            _dragging = false;
+            _tapCandidate = false;
+          },
           onPointerSignal: (event) {
             if (event is PointerScrollEvent) {
               final delta = event.scrollDelta.dy > 0 ? -0.28 : 0.28;

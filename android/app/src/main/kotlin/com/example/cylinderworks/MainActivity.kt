@@ -67,7 +67,13 @@ class MainActivity : FlutterActivity() {
 
 		gamepad = GamepadInput(this, flutterEngine.dartExecutor.binaryMessenger)
 		val workshop = WorkshopStore(getSharedPreferences("workshop", MODE_PRIVATE))
-		MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "engine/controls")
+		val controlsChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "engine/controls")
+		com.example.cylinderworks.engine.EngineControlRegistry.setPartPickListener { part ->
+			runOnUiThread {
+				controlsChannel.invokeMethod("partPicked", mapOf("part" to part))
+			}
+		}
+		controlsChannel
 			.setMethodCallHandler { call, result ->
 				// Workshop data is available before the platform view attaches.
 				when (call.method) {
@@ -290,6 +296,30 @@ class MainActivity : FlutterActivity() {
 					"setMoveMode" -> {
 						controller.setMoveMode(call.argument<Boolean>("on") ?: false)
 						result.success(controller.controls())
+					}
+					"setViewportInsets" -> {
+						controller.setViewportInsets(
+							(call.argument<Number>("left") ?: 0.0).toFloat(),
+							(call.argument<Number>("top") ?: 0.0).toFloat(),
+							(call.argument<Number>("right") ?: 0.0).toFloat(),
+							(call.argument<Number>("bottom") ?: 0.0).toFloat()
+						)
+						result.success(controller.controls())
+					}
+					"setClipZ" -> {
+						controller.setClipZ((call.argument<Number>("z") ?: 2.0).toFloat())
+						result.success(controller.controls())
+					}
+					"handCrank" -> {
+						controller.handCrank((call.argument<Number>("deltaDeg") ?: 0.0).toFloat())
+						result.success(controller.controls())
+					}
+					"pickPart" -> {
+						val part = controller.pickPart(
+							(call.argument<Number>("nx") ?: -1.0).toFloat(),
+							(call.argument<Number>("ny") ?: -1.0).toFloat()
+						)
+						result.success(part)
 					}
 					"orbit" -> {
 						controller.orbit(

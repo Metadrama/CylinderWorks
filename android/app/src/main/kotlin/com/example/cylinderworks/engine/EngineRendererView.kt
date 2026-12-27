@@ -9,11 +9,13 @@ import android.view.ScaleGestureDetector
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import android.view.ViewConfiguration
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import io.flutter.plugin.platform.PlatformView
 import java.nio.ByteBuffer
+import kotlin.math.hypot
 import kotlin.math.ln
 
 private enum class InteractionMode {
@@ -37,6 +39,11 @@ class EngineRendererView(private val context: Context, private val lifecycle: Li
     private var lastSingleTouch = PointF()
     private var panAnchor = PointF()
     private var moveMode = false
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private var tapDownX = 0f
+    private var tapDownY = 0f
+    private var tapDownMs = 0L
+    private var tapCandidate = false
 
     private var rendererHandle = NativeBridge.nativeCreateRenderer()
     private val audio = EngineAudioFocus(context, lifecycle, rendererHandle)
@@ -253,6 +260,23 @@ class EngineRendererView(private val context: Context, private val lifecycle: Li
         override fun resetAssembly() = this@EngineRendererView.resetAssembly()
 
         override fun setMoveMode(on: Boolean) = this@EngineRendererView.setMoveMode(on)
+
+        override fun setViewportInsets(left: Float, top: Float, right: Float, bottom: Float) {
+            if (rendererHandle != 0L) {
+                NativeBridge.nativeSetViewportInsets(rendererHandle, left, top, right, bottom)
+            }
+        }
+
+        override fun setClipZ(z: Float) {
+            if (rendererHandle != 0L) NativeBridge.nativeSetClipZ(rendererHandle, z)
+        }
+
+        override fun handCrank(deltaDegrees: Float) {
+            if (rendererHandle != 0L) NativeBridge.nativeHandCrank(rendererHandle, deltaDegrees)
+        }
+
+        override fun pickPart(nx: Float, ny: Float): Int =
+            if (rendererHandle != 0L) NativeBridge.nativePickPart(rendererHandle, nx, ny) else -1
 
         override fun orbit(dx: Float, dy: Float) {
             if (rendererHandle != 0L) NativeBridge.nativeOrbit(rendererHandle, dx, dy)
@@ -548,9 +572,14 @@ class EngineRendererView(private val context: Context, private val lifecycle: Li
             MotionEvent.ACTION_DOWN -> {
                 interactionMode = InteractionMode.ORBIT
                 lastSingleTouch.set(event.x, event.y)
+                tapDownX = event.x
+                tapDownY = event.y
+                tapDownMs = SystemClock.uptimeMillis()
+                tapCandidate = true
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
+                tapCandidate = false
                 if (event.pointerCount >= 2) {
                     interactionMode = InteractionMode.PAN
                     panAnchor = computeCentroid(event)
@@ -559,6 +588,9 @@ class EngineRendererView(private val context: Context, private val lifecycle: Li
 
             MotionEvent.ACTION_MOVE -> {
                 if (rendererHandle == 0L) return
+                if (tapCandidate && hypot(event.x - tapDownX, event.y - tapDownY) > touchSlop) {
+                    tapCandidate = false
+                }
 
                 when (interactionMode) {
                     InteractionMode.ORBIT -> {
@@ -589,7 +621,22 @@ class EngineRendererView(private val context: Context, private val lifecycle: Li
                 }
             }
 
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_UP -> {
+                if (tapCandidate && !scaleDetector.isInProgress && rendererHandle != 0L &&
+                    (SystemClock.uptimeMillis() - tapDownMs) < 300L &&
+                    surfaceView.width > 0 && surfaceView.height > 0
+                ) {
+                    val nx = (event.x / surfaceView.width).coerceIn(0f, 1f)
+                    val ny = (event.y / surfaceView.height).coerceIn(0f, 1f)
+                    val part = NativeBridge.nativePickPart(rendererHandle, nx, ny)
+                    EngineControlRegistry.notifyPartPicked(part)
+                }
+                tapCandidate = false
+                interactionMode = InteractionMode.NONE
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                tapCandidate = false
                 interactionMode = InteractionMode.NONE
             }
 

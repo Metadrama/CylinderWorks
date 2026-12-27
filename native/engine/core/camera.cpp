@@ -61,6 +61,25 @@ void OrbitCamera::SetViewport(int width, int height) {
     viewportHeight_ = std::max(1, height);
 }
 
+void OrbitCamera::SetProjectionOffset(float ndcX, float ndcY) {
+    ndcOffsetX_ = Clamp(ndcX, -0.65f, 0.65f);
+    ndcOffsetY_ = Clamp(ndcY, -0.65f, 0.65f);
+}
+
+void OrbitCamera::ScreenRay(float nx, float ny, Vec3& origin, Vec3& direction) const {
+    const Vec3 eye = EyePosition();
+    const Vec3 forward = Normalize(target_ - eye);
+    const Vec3 worldUp{0.0f, 1.0f, 0.0f};
+    const Vec3 right = Normalize(Cross(forward, worldUp));
+    const Vec3 up = Normalize(Cross(right, forward));
+    const float aspect = static_cast<float>(viewportWidth_) / static_cast<float>(viewportHeight_);
+    const float tanHalf = std::tan(Radians(kFov) * 0.5f);
+    const float ndcX = 2.0f * nx - 1.0f - ndcOffsetX_;
+    const float ndcY = 1.0f - 2.0f * ny - ndcOffsetY_;
+    origin = eye;
+    direction = Normalize(forward + right * (ndcX * aspect * tanHalf) + up * (ndcY * tanHalf));
+}
+
 void OrbitCamera::Frame(Vec3 target, float width, float height, float yaw, float pitch) {
     target_ = target;
     yaw_ = yaw;
@@ -78,7 +97,10 @@ Mat4 OrbitCamera::ViewMatrix() const {
 
 Mat4 OrbitCamera::ProjectionMatrix() const {
     const float aspect = static_cast<float>(viewportWidth_) / static_cast<float>(viewportHeight_);
-    return Perspective(Radians(kFov), aspect, 0.05f, 128.0f);
+    Mat4 proj = Perspective(Radians(kFov), aspect, 0.05f, 128.0f);
+    proj.data[8] -= ndcOffsetX_;
+    proj.data[9] -= ndcOffsetY_;
+    return proj;
 }
 
 Vec3 OrbitCamera::EyePosition() const {

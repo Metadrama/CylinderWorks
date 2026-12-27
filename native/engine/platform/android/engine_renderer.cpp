@@ -491,6 +491,26 @@ void EngineRenderer::SetPlaneOffset(float x, float z) {
     scene_.Core().SetPlaneOffset(x, z);
 }
 
+void EngineRenderer::SetViewportInsets(float left, float top, float right, float bottom) {
+    std::scoped_lock lock(mutex_);
+    scene_.SetViewportInsets(left, top, right, bottom);
+}
+
+void EngineRenderer::SetClipZ(float z) {
+    std::scoped_lock lock(mutex_);
+    scene_.Core().SetClipZ(z);
+}
+
+void EngineRenderer::HandCrank(float deltaDegrees) {
+    std::scoped_lock lock(mutex_);
+    scene_.Core().HandCrank(deltaDegrees);
+}
+
+int EngineRenderer::PickPart(float nx, float ny) const {
+    std::scoped_lock lock(mutex_);
+    return scene_.PickPart(nx, ny);
+}
+
 EngineRenderer::ControlsSnapshot EngineRenderer::Controls() const {
     std::scoped_lock lock(mutex_);
     const auto& core = scene_.Core();

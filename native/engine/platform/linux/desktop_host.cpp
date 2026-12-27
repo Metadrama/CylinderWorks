@@ -986,6 +986,30 @@ void ControlsHandler(FlMethodChannel* /*channel*/, FlMethodCall* call, gpointer 
         Respond(call, BuildControls(host));
         return;
     }
+    if (g_strcmp0(method, "setViewportInsets") == 0) {
+        scene.SetViewportInsets(static_cast<float>(ArgDouble(args, "left", 0.0)),
+                                static_cast<float>(ArgDouble(args, "top", 0.0)),
+                                static_cast<float>(ArgDouble(args, "right", 0.0)),
+                                static_cast<float>(ArgDouble(args, "bottom", 0.0)));
+        Respond(call, BuildControls(host));
+        return;
+    }
+    if (g_strcmp0(method, "setClipZ") == 0) {
+        core.SetClipZ(static_cast<float>(ArgDouble(args, "z", 2.0)));
+        Respond(call, BuildControls(host));
+        return;
+    }
+    if (g_strcmp0(method, "handCrank") == 0) {
+        core.HandCrank(static_cast<float>(ArgDouble(args, "deltaDeg", 0.0)));
+        Respond(call, BuildControls(host));
+        return;
+    }
+    if (g_strcmp0(method, "pickPart") == 0) {
+        const int part = scene.PickPart(static_cast<float>(ArgDouble(args, "nx", -1.0)),
+                                        static_cast<float>(ArgDouble(args, "ny", -1.0)));
+        Respond(call, fl_value_new_int(part));
+        return;
+    }
 
     g_autoptr(FlMethodResponse) response =
         FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());

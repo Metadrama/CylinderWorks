@@ -28,6 +28,7 @@ public:
         unsigned visible;
         bool assembled, gas;
         int cylinders = 1, focusCylinder = 0;
+        float clipZ = 2.0f;
         std::array<CylinderDisplay, ColdStart::kMaxCylinders> cylinderDisplay{};
         std::array<float, ColdStart::kMaxCylinders> localAngle{};
     };
@@ -122,6 +123,13 @@ public:
     void SetAudioSink(AudioSink* sink) { audioSink_ = sink; }
     void SetPartVisible(int part, bool visible);
     void SetAngleDegrees(float degrees);
+    // Interactive thumb hand-cranking when Stopped or Paused.
+    void HandCrank(float deltaDegrees);
+    // Interactive cutaway section plane along local Z (>= 1.9 disables).
+    void SetClipZ(float z);
+    float ClipZ() const { return clipZ_; }
+    // CPU ray-triangle pick against visible opaque parts; returns 0..6 or -1.
+    int PickPart(const Vec3& rayOrigin, const Vec3& rayDir) const;
     void SetInertia(float kgMetresSquared);
     void SetFriction(float coulombTorque, float viscousCoeff);
     float Inertia() const { return sim_.inertia; }
@@ -189,6 +197,7 @@ private:
         (1u << kPartCount) - 1, (1u << kPartCount) - 1
     };
     float offsetX_ = 0, offsetZ_ = 0;
+    float clipZ_ = 2.0f;
     EngineConfig config2t_{};
     EngineTune tune2t_{};
     bool available_[kEngineCount]{};  // Live commands must never inspect GL mesh vectors.

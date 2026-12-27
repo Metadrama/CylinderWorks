@@ -25,14 +25,24 @@ public:
     int ProceduralTriangles() const { return proceduralTriangles_; }
     void Draw(const Mat4& viewProj, const Vec3& offset, const Vec3& cameraPos,
               const Pose* poses, int poseCount, unsigned visible, int quality,
-              float phase, float temperature, bool assembled = false);
+              float phase, float temperature, bool assembled = false, float clipZ = 2.0f);
     // Inline draw: poses is [cylinder * Joint2TCount + joint], one module per
     // cylinder, with shared outer shaft ends and chassis drawn once. Heat,
     // spark, temperature and bore-local shader coordinates follow each module.
     struct InlineDrawInfo { float z = 0, temperatureK = 293.15f; };
     void DrawInline(const Mat4& viewProj, const Vec3& offset, const Vec3& cameraPos,
                     const Pose* poses, int cylinders, const InlineDrawInfo* info,
-                    unsigned visible, int quality, float phase, bool assembled = false);
+                    unsigned visible, int quality, float phase, bool assembled = false,
+                    float clipZ = 2.0f);
+
+    // CPU ray-triangle picking against visible opaque parts (ignores gas and stand).
+    // Returns control part group (0..6) or -1 if nothing hit.
+    int Pick(const Vec3& rayOrigin, const Vec3& rayDir, const Vec3& offset,
+             const Pose* poses, int poseCount, unsigned visible,
+             bool assembled = false, float clipZ = 2.0f) const;
+    int PickInline(const Vec3& rayOrigin, const Vec3& rayDir, const Vec3& offset,
+                   const Pose* poses, int cylinders, unsigned visible,
+                   bool assembled = false, float clipZ = 2.0f) const;
 
 private:
     struct Batch {
@@ -43,9 +53,15 @@ private:
         int tag{};          // 1 sleeve/liner, 2 head casting; 0 other GLB parts
         bool procedural{};
         bool pipe{};        // exhaust expansion chamber; drawn for stock and custom
+        bool stand{};       // workshop bench stand; always drawn grounded under case
         unsigned modes{};   // section / closed assembly variants
         float albedo[3]{};
         float metal{}, rough{};
+        // Retained CPU geometry (metres) for fast <0.2ms ray-triangle picking.
+        std::vector<float> cpuPos;
+        std::vector<uint32_t> cpuIdx;
+        float aabbMin[3]{0, 0, 0};
+        float aabbMax[3]{0, 0, 0};
     };
     bool CreateBatch(Batch& batch, const void* vertices, size_t vertexCount,
                      const uint32_t* indices, size_t indexCount);
@@ -53,7 +69,7 @@ private:
     std::vector<Batch> meshes_;
     ShaderProgram shader_;
     GLint vp_{}, model_{}, eye_{}, material_{}, color_{}, tier_{}, gas_{}, cycle_{}, offset_{}, engine_{};
-    GLint boreRoof_{}, sparkY_{}, boreZ_{};
+    GLint boreRoof_{}, sparkY_{}, boreZ_{}, clipPlane_{};
     const Binding* bindings_ = kBinding;
     int joints_ = JointCount;
     int engineId_ = 0;

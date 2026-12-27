@@ -61,6 +61,8 @@ class EngineControlsPanel extends StatefulWidget {
     this.compact = false,
     this.expanded = false,
     this.onToggleSize,
+    this.onCollapse,
+    this.onPartPicked,
     this.selectedPart,
     this.partLabels,
   });
@@ -69,22 +71,49 @@ class EngineControlsPanel extends StatefulWidget {
   final ValueChanged<ConsoleSnapshot?>? onSnapshot;
   final bool compact, expanded;
   final VoidCallback? onToggleSize;
+  final VoidCallback? onCollapse;
+  final ValueChanged<int>? onPartPicked;
   // Optional shared state for the viewport part-label overlay.
   final ValueNotifier<int?>? selectedPart;
   final ValueNotifier<bool>? partLabels;
 
   @override
-  State<EngineControlsPanel> createState() => _EngineControlsPanelState();
+  State<EngineControlsPanel> createState() => EngineControlsPanelState();
 }
 
-class _EngineControlsPanelState extends State<EngineControlsPanel> {
+class EngineControlsPanelState extends State<EngineControlsPanel> {
   EngineControlsState _state = const EngineControlsState();
   bool _connected = false;
   _Page _page = _Page.run;
   _LabTab _labTab = _LabTab.cycle;
   _Mode _mode = _Mode.cutaway;
+  double _clipZ = 2.0; // >= 1.9 disables section plane
   final _stateNotifier = ValueNotifier<EngineControlsState>(const EngineControlsState());
   final _rawNotifier = ValueNotifier<Map<String, Object?>?>(null);
+
+  double get clipZ => _clipZ;
+  void openPage(int index) => _select(_Page.values[index.clamp(0, _Page.values.length - 1)]);
+  void openViewSheet() => _openViewSheet();
+  void openSettingsDialog() => _openSettingsDialog();
+  void toggleStartStop() {
+    if (!_connected) return;
+    _send('setRpm', {'rpm': _state.active ? 0.0 : _idle});
+  }
+  void setClipZ(double z) {
+    setState(() => _clipZ = z);
+    _send('setClipZ', {'z': z});
+  }
+  void handCrank(double deltaDeg) {
+    if (!_connected) return;
+    _send('handCrank', {'deltaDeg': deltaDeg});
+  }
+  void isolatePart(int? part) {
+    if (part == null) {
+      _clearIsolation();
+    } else {
+      _selectPart(part);
+    }
+  }
   bool _diagnostics = false;
   // The next lab target survives stops, cold resets and mechanical operation.
   double _idle = 1200;
@@ -134,6 +163,14 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
     _labelsNotifier = widget.partLabels ?? ValueNotifier<bool>(false);
     _ownsLabelsNotifier = widget.partLabels == null;
     _partNotifier.addListener(_onPartNotifier);
+    _controls.setMethodCallHandler((call) async {
+      if (call.method == 'partPicked') {
+        final args = call.arguments;
+        final part = args is Map ? (args['part'] as num?)?.toInt() : null;
+        if (mounted && part != null) widget.onPartPicked?.call(part);
+      }
+      return null;
+    });
     _send('getControls');
     // Avoid sampling the same crank angle every cycle at 1,200 rpm (100 ms).
     _poll = Timer.periodic(const Duration(milliseconds: 73), (_) {
@@ -143,6 +180,7 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
 
   @override
   void dispose() {
+    _controls.setMethodCallHandler(null);
     _poll?.cancel();
     _scroll.dispose();
     _stateNotifier.dispose();
@@ -619,46 +657,76 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
           initialChildSize: 0.62,
           minChildSize: 0.35,
           maxChildSize: 0.9,
-          builder: (_, controller) => ValueListenableBuilder<EngineControlsState>(
-            valueListenable: _stateNotifier,
-            builder: (_, s, __) => SingleChildScrollView(
-              controller: controller,
-              padding: const EdgeInsets.fromLTRB(14, 12, 14, 18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const SectionTitle('View'),
-                  Wrap(spacing: 5, runSpacing: 4, children: [
-                    for (final mode in _modes)
-                      _choice(
-                        _modeLabels[mode]!,
-                        _mode == mode,
-                        () => _applyMode(mode),
-                        key: Key('mode-${mode.name}'),
+          builder: (_, controller) => StatefulBuilder(
+            builder: (_, setSheetState) => ValueListenableBuilder<EngineControlsState>(
+              valueListenable: _stateNotifier,
+              builder: (_, s, __) => SingleChildScrollView(
+                controller: controller,
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 18),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const SectionTitle('View'),
+                    Wrap(spacing: 5, runSpacing: 4, children: [
+                      for (final mode in _modes)
+                        _choice(
+                          _modeLabels[mode]!,
+                          _mode == mode,
+                          () {
+                            _applyMode(mode);
+                            setSheetState(() {});
+                          },
+                          key: Key('mode-${mode.name}'),
+                        ),
+                    ]),
+                    const SizedBox(height: 6),
+                    Text(_modeNote(s), style: const TextStyle(color: InkTone.muted, fontSize: 12)),
+                    const SizedBox(height: 8),
+                    Row(children: [
+                      const Expanded(child: Text('Section plane (X-Ray cut)',
+                          style: TextStyle(color: InkTone.ink, fontWeight: FontWeight.w600))),
+                      TextButton(
+                        onPressed: _clipZ >= 1.9 ? null : () {
+                          setClipZ(2.0);
+                          setSheetState(() {});
+                        },
+                        child: Text(_clipZ >= 1.9 ? 'Off' : 'Reset'),
                       ),
-                  ]),
-                  const SizedBox(height: 6),
-                  Text(_modeNote(s), style: const TextStyle(color: InkTone.muted, fontSize: 12)),
-                  const SizedBox(height: 8),
-                  Wrap(spacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
-                    FilterChip(
-                      key: const Key('view-labels-toggle'),
-                      label: const Text('Part labels'),
-                      selected: _labelsOn,
-                      onSelected: _setLabels,
+                    ]),
+                    Slider(
+                      key: const Key('view-clip-z'),
+                      min: -0.75,
+                      max: 2.0,
+                      value: _clipZ.clamp(-0.75, 2.0),
+                      onChanged: !_connected ? null : (v) {
+                        setClipZ(v > 1.85 ? 2.0 : v);
+                        setSheetState(() {});
+                      },
                     ),
-                    const Text('Shown over the engine in Lab.',
-                        style: TextStyle(color: InkTone.muted, fontSize: 12)),
-                  ]),
-                  const SizedBox(height: 8),
-                  ExpansionTile(
-                    tilePadding: EdgeInsets.zero,
-                    childrenPadding: const EdgeInsets.only(bottom: 8),
-                    title: const Text('Advanced: camera, shell, layers',
-                        style: TextStyle(color: InkTone.ink, fontSize: 13, fontWeight: FontWeight.w600)),
-                    children: [_layers(s)],
-                  ),
-                ],
+                    const SizedBox(height: 4),
+                    Wrap(spacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                      FilterChip(
+                        key: const Key('view-labels-toggle'),
+                        label: const Text('Part labels'),
+                        selected: _labelsOn,
+                        onSelected: (v) {
+                          _setLabels(v);
+                          setSheetState(() {});
+                        },
+                      ),
+                      const Text('Shown over the engine in Lab.',
+                          style: TextStyle(color: InkTone.muted, fontSize: 12)),
+                    ]),
+                    const SizedBox(height: 8),
+                    ExpansionTile(
+                      tilePadding: EdgeInsets.zero,
+                      childrenPadding: const EdgeInsets.only(bottom: 8),
+                      title: const Text('Advanced: camera, shell, layers',
+                          style: TextStyle(color: InkTone.ink, fontSize: 13, fontWeight: FontWeight.w600)),
+                      children: [_layers(s)],
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -1056,6 +1124,18 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
               ),
             ),
           ),
+          if (widget.onCollapse != null)
+            Tooltip(
+              message: 'Full-screen 3D bench',
+              child: InkWell(
+                key: const Key('collapse-panel'),
+                onTap: widget.onCollapse,
+                child: const SizedBox(
+                  height: 48, width: 40,
+                  child: Icon(Icons.close_fullscreen_rounded, size: 19, color: InkTone.muted),
+                ),
+              ),
+            ),
           if (widget.onToggleSize != null)
             IconButton(
               tooltip: widget.expanded ? 'Shrink controls' : 'Expand controls',

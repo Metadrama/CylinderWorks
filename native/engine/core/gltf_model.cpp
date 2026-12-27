@@ -43,6 +43,7 @@ uniform vec4 uCycle;   // crank angle, gas K, heat release, electrical discharge
 uniform vec2 uBoreRoof; // two-stroke bore radius and chamber roof (app units)
 uniform float uSparkY;  // two-stroke electrode gap height (app units)
 uniform float uBoreZ;   // this module's axial origin along the crankshaft
+uniform vec4 uClipPlane; // xyz normal, w offset; zero normal disables
 uniform int uTier, uEngine;
 out vec4 fragColor;
 
@@ -93,6 +94,8 @@ vec4 gas(float facing) {
 }
 
 void main() {
+    bool clipped = dot(uClipPlane.xyz, uClipPlane.xyz) > 0.001;
+    if (clipped && dot(vLocal, uClipPlane.xyz) + uClipPlane.w < 0.0) discard;
     vec3 v = normalize(uEye-vLocal);
     vec3 n = normalize(vNormal);
     if (dot(v,n)<0.) n=-n;
@@ -101,6 +104,7 @@ void main() {
         fragColor = gas(facing);
         return;
     }
+    vec3 baseColor = (clipped && !gl_FrontFacing) ? vec3(.56, .19, .07) : uColor;
     vec3 light = normalize(vec3(-.47,.82,.57));
     float key = max(dot(n,light),0.);
     float sky = .5+.5*n.y;
@@ -117,7 +121,7 @@ void main() {
         wall *= smoothstep(.84,.96,vLocal.y)*(1.-smoothstep(2.04,2.11,vLocal.y));
     }
     ao *= 1.-.21*wall;
-    vec3 color = uColor*(vec3(.038,.054,.080)+.13*sky+.78*key)*ao;
+    vec3 color = baseColor*(vec3(.038,.054,.080)+.13*sky+.78*key)*ao;
     if (uTier<2) {
         color *= 1.-.48*metal;
         vec3 r = reflect(-v,n);
@@ -126,7 +130,7 @@ void main() {
         float grazing = 1.-min(1.,facing);
         float fresnel = grazing*grazing;
         fresnel *= fresnel;
-        vec3 tint = mix(vec3(1.),uColor,metal);
+        vec3 tint = mix(vec3(1.),baseColor,metal);
         color += ao*(tint*((1.-.62*rough)*spec+.33*rim*rim)+vec3(.14,.19,.28)*fresnel);
         if (uTier==0) {
             // Two long studio reflections, softened by material roughness.
@@ -137,8 +141,16 @@ void main() {
     }
     if (uCycle.z>0.) {
         vec3 heatCenter = uEngine == 1 ? vec3(0.,uBoreRoof.y-.03,0.) : vec3(0.,2.,0.);
-        vec3 d=p-heatCenter;
-        color += vec3(1.,.27,.04)*uCycle.z/(1.+dot(d,d)*68.);
+        vec3 d = p - heatCenter;
+        float dist2 = dot(d, d);
+        vec3 toHeat = d * inversesqrt(max(dist2, 1e-6));
+        float facingHeat = max(dot(n, -toHeat), 0.);
+        float boreLim = uEngine == 1 ? uBoreRoof.x : .30;
+        float roofLim = uEngine == 1 ? uBoreRoof.y : 2.12;
+        float inBore = (1. - smoothstep(boreLim - .01, boreLim + .035, length(p.xz))) *
+                       smoothstep(.70, .95, p.y) *
+                       (1. - smoothstep(roofLim + .01, roofLim + .05, p.y));
+        color += vec3(1., .32, .06) * (.45 * uCycle.z * facingHeat * inBore * ao) / (1. + dist2 * 180.);
     }
     // The electrode gap is only 0.8 mm. Let it illuminate the plug recess
     // independently of heat release, including a flooded misfire.
@@ -235,6 +247,7 @@ bool GltfModel::Load(const void* data, size_t size, int engineId) {
     boreRoof_=glGetUniformLocation(id,"uBoreRoof");
     sparkY_=glGetUniformLocation(id,"uSparkY");
     boreZ_=glGetUniformLocation(id,"uBoreZ");
+    clipPlane_=glGetUniformLocation(id,"uClipPlane");
     std::vector<Vertex> vertices;
     std::vector<uint32_t> indices;
     std::vector<bool> seen(jointCount, false);
@@ -286,6 +299,21 @@ bool GltfModel::CreateBatch(Batch& b, const void* vertices, size_t vertexCount,
                             const uint32_t* indices, size_t indexCount) {
     if (!vertices || !indices || !vertexCount || !indexCount) return false;
     b.count = static_cast<GLsizei>(indexCount);
+    if (b.gas == 0 && !b.stand) {
+        const auto* verts = static_cast<const ProceduralVertex*>(vertices);
+        b.cpuPos.resize(vertexCount * 3);
+        b.cpuIdx.assign(indices, indices + indexCount);
+        b.aabbMin[0] = b.aabbMin[1] = b.aabbMin[2] = 1e9f;
+        b.aabbMax[0] = b.aabbMax[1] = b.aabbMax[2] = -1e9f;
+        for (size_t i = 0; i < vertexCount; ++i) {
+            for (int k = 0; k < 3; ++k) {
+                const float c = verts[i].position[k] * 10.0f;
+                b.cpuPos[i * 3 + k] = c;
+                if (c < b.aabbMin[k]) b.aabbMin[k] = c;
+                if (c > b.aabbMax[k]) b.aabbMax[k] = c;
+            }
+        }
+    }
     glGenVertexArrays(1, &b.vao);
     glBindVertexArray(b.vao);
     glGenBuffers(1, &b.vbo);
@@ -357,6 +385,7 @@ void GltfModel::SetCustomGeometry(const Geometry2T* geometry, bool custom, int c
             b.tag = 0;
             b.procedural = true;
             b.pipe = pb.pipe;
+            b.stand = pb.stand;
             b.modes = pb.modes;
             if (!LookupPalette(pb.material, b.albedo, b.metal, b.rough)) continue;
             if (!CreateBatch(b, pb.vertices.data(), pb.vertices.size(), pb.indices.data(), pb.indices.size()))
@@ -386,11 +415,12 @@ void GltfModel::SetCustomGeometry(const Geometry2T* geometry, bool custom, int c
         ? (pipeGeometry.portBottomY + pipeGeometry.exhaustRoofY) * .5
         : (reed::portBottomY + reed::exhaustRoofY) * .5) * .01);
     append(BuildExpansionChamber2T(pipeGeometry));
+    append(BuildBenchStand2T(cylinders, pipeGeometry));
 }
 
 void GltfModel::Draw(const Mat4& vp, const Vec3& offset, const Vec3& camera,
                      const Pose* pose, int poseCount, unsigned visible, int quality,
-                     float phase, float temperature, bool assembled) {
+                     float phase, float temperature, bool assembled, float clipZ) {
     if (meshes_.empty() || !pose) return;
     const bool closed = engineId_ == 1 && assembled;
     const unsigned mode = closed ? kClosed : kSection;
@@ -414,43 +444,75 @@ void GltfModel::Draw(const Mat4& vp, const Vec3& offset, const Vec3& camera,
     glUniform1i(tier_,quality);
     glUniform1i(engine_,engineId_);
     glUniform2f(gas_,0,0);
-    bool blending=false;
-    for (const auto& b:meshes_) {
+    const bool useClip = clipZ < 1.9f;
+    const auto setClip = [&](bool enable) {
+        if (enable && useClip) glUniform4f(clipPlane_, 0.f, 0.f, -1.f, clipZ);
+        else glUniform4f(clipPlane_, 0.f, 0.f, 0.f, 0.f);
+    };
+    // Always draw the grounded bench stand unclipped underneath the engine.
+    setClip(false);
+    for (const auto& b : meshes_) {
+        if (!b.stand) continue;
+        glUniform3fv(color_, 1, b.albedo);
+        glUniform2f(material_, b.metal, b.rough);
+        const Mat4 id = Mat4::Identity();
+        glUniformMatrix4fv(model_, 1, GL_FALSE, id.Ptr());
+        glBindVertexArray(b.vao);
+        glDrawElements(GL_TRIANGLES, b.count, GL_UNSIGNED_INT, nullptr);
+    }
+    setClip(true);
+    const auto accepts = [&](const Batch& b) -> bool {
+        if (b.stand) return false;
         if (b.procedural) {
-            if (!custom_ && !b.pipe) continue;
+            if (!custom_ && !b.pipe) return false;
         } else if (custom_) {
             if (fullShell_) {
                 // Oversize shells are rebuilt end to end; retain only gas and shaft ends.
                 if (b.gas == 0 && b.joint != CrankEndLeft2 && b.joint != CrankEndRight2)
-                    continue;
+                    return false;
             } else if (b.tag != 0 || b.joint <= Piston2) {
                 // The parameterised build replaces the moving group, liner and head.
-                continue;
+                return false;
             }
         }
-        if (b.joint < 0 || b.joint >= poseCount) continue;
-        const auto& joint=pose[b.joint];
+        if (b.joint < 0 || b.joint >= poseCount) return false;
+        const auto& joint = pose[b.joint];
         const auto& binding = bindings_[b.joint];
         if (!(b.modes & mode) || !(visible & (1u << binding.control)) ||
-            (b.gas && !gas) || std::abs(joint.strength)<1e-5f) continue;
-        if (b.gas != 0) {
+            (b.gas && !gas) || std::abs(joint.strength) < 1e-5f) return false;
+        return true;
+    };
+    // Explicit opaque pass first so procedural solid meshes (e.g. expansion
+    // chamber) appended after GLB gas batches never inherit gas shading/blend.
+    for (const auto& b : meshes_) {
+        if (b.gas != 0 || !accepts(b)) continue;
+        const auto& joint = pose[b.joint];
+        glUniform3fv(color_, 1, b.albedo);
+        glUniform2f(material_, b.metal, b.rough);
+        glUniformMatrix4fv(model_, 1, GL_FALSE, joint.model.Ptr());
+        glBindVertexArray(b.vao);
+        glDrawElements(GL_TRIANGLES, b.count, GL_UNSIGNED_INT, nullptr);
+    }
+    bool blending = false;
+    if (gas) {
+        for (const auto& b : meshes_) {
+            if (b.gas == 0 || !accepts(b)) continue;
+            const auto& joint = pose[b.joint];
             if (!blending) {
                 glEnable(GL_BLEND);
-                glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
                 glDepthMask(GL_FALSE);
                 glEnable(GL_CULL_FACE);
                 glCullFace(GL_BACK);
-                blending=true;
+                blending = true;
             }
-            glUniform2f(gas_,float(b.gas),joint.strength);
-        } else {
-            glUniform3fv(color_,1,b.albedo);
-            glUniform2f(material_,b.metal,b.rough);
+            glUniform2f(gas_, float(b.gas), joint.strength);
+            glUniformMatrix4fv(model_, 1, GL_FALSE, joint.model.Ptr());
+            glBindVertexArray(b.vao);
+            glDrawElements(GL_TRIANGLES, b.count, GL_UNSIGNED_INT, nullptr);
         }
-        glUniformMatrix4fv(model_,1,GL_FALSE,joint.model.Ptr());
-        glBindVertexArray(b.vao);
-        glDrawElements(GL_TRIANGLES,b.count,GL_UNSIGNED_INT,nullptr);
     }
+    glUniform2f(gas_, 0, 0);
     glBindVertexArray(0);
     if (blending) {
         glDisable(GL_CULL_FACE);
@@ -461,12 +523,14 @@ void GltfModel::Draw(const Mat4& vp, const Vec3& offset, const Vec3& camera,
 
 void GltfModel::DrawInline(const Mat4& vp, const Vec3& offset, const Vec3& camera,
                            const Pose* poses, int cylinders, const InlineDrawInfo* info,
-                           unsigned visible, int quality, float phase, bool assembled) {
+                           unsigned visible, int quality, float phase, bool assembled,
+                           float clipZ) {
     if (meshes_.empty() || !poses || !info || cylinders < 1 || engineId_ != 1) return;
     const bool closed = assembled;
     const unsigned mode = closed ? kClosed : kSection;
     const bool gas = (visible & (1u << 6)) && !(closed && (visible & (1u << 3)));
     const int J = joints_;
+    const bool useClip = clipZ < 1.9f;
     glUseProgram(shader_.Id());
     glUniformMatrix4fv(vp_,1,GL_FALSE,vp.Ptr());
     glUniform3f(offset_,offset.x,offset.y,offset.z);
@@ -477,6 +541,7 @@ void GltfModel::DrawInline(const Mat4& vp, const Vec3& offset, const Vec3& camer
     glUniform1i(tier_,quality);
     glUniform1i(engine_,engineId_);
     glUniform2f(gas_,0,0);
+    glUniform4f(clipPlane_, 0.f, 0.f, 0.f, 0.f);
     const auto poseAt = [&](int cyl, int joint) -> const Pose& {
         return poses[cyl * J + joint];
     };
@@ -486,6 +551,7 @@ void GltfModel::DrawInline(const Mat4& vp, const Vec3& offset, const Vec3& camer
     };
     const auto heatSpark = [&](int cyl, float& heat, float& spark) {
         heat = 0; spark = 0;
+        if (!gas) return;
         for (int j = 0; j < J; ++j) {
             if (bindings_[j].gas == 4) heat = poseAt(cyl,j).strength;
             if (bindings_[j].gas == 2) spark = poseAt(cyl,j).strength;
@@ -508,10 +574,20 @@ void GltfModel::DrawInline(const Mat4& vp, const Vec3& offset, const Vec3& camer
         if (!(b.modes & mode) || !(visible & (1u << binding.control))) return false;
         return true;
     };
-    // Opaque pass: shared chassis and outer shaft ends once, then every module.
+    // Opaque pass: bench stand unclipped, then chassis, shaft ends, and every module.
     setModule(0, 0, 0);
     for (const auto& b : meshes_) {
-        if (!b.procedural || b.joint != InlineHousing2) continue;
+        if (!b.stand) continue;
+        glUniform3fv(color_,1,b.albedo);
+        glUniform2f(material_,b.metal,b.rough);
+        const Mat4 id = Mat4::Identity();
+        glUniformMatrix4fv(model_,1,GL_FALSE,id.Ptr());
+        glBindVertexArray(b.vao);
+        glDrawElements(GL_TRIANGLES,b.count,GL_UNSIGNED_INT,nullptr);
+    }
+    if (useClip) glUniform4f(clipPlane_, 0.f, 0.f, -1.f, clipZ);
+    for (const auto& b : meshes_) {
+        if (!b.procedural || b.stand || b.joint != InlineHousing2) continue;
         const auto& binding = bindings_[b.joint];
         if (!(b.modes & mode) || !(visible & (1u << binding.control))) continue;
         glUniform3fv(color_,1,b.albedo);
@@ -584,5 +660,168 @@ void GltfModel::DrawInline(const Mat4& vp, const Vec3& offset, const Vec3& camer
         glDisable(GL_BLEND);
     }
     glBindVertexArray(0);
+}
+
+namespace {
+// Transform world-local ray (after subtracting assembly offset) into joint-local
+// coordinates for orthogonal + optional scale Mat4.
+bool InverseTransformRay(const Mat4& m, const Vec3& ro, const Vec3& rd,
+                         Vec3& lo, Vec3& ld) {
+    const float* a = m.data.data();
+    const Vec3 c0{a[0], a[1], a[2]};
+    const Vec3 c1{a[4], a[5], a[6]};
+    const Vec3 c2{a[8], a[9], a[10]};
+    const float s0 = Dot(c0, c0), s1 = Dot(c1, c1), s2 = Dot(c2, c2);
+    if (s0 < 1e-9f || s1 < 1e-9f || s2 < 1e-9f) return false;
+    const Vec3 rel{ro.x - a[12], ro.y - a[13], ro.z - a[14]};
+    lo = {Dot(rel, c0) / s0, Dot(rel, c1) / s1, Dot(rel, c2) / s2};
+    ld = {Dot(rd, c0) / s0, Dot(rd, c1) / s1, Dot(rd, c2) / s2};
+    return true;
+}
+
+bool RayAabb(const Vec3& o, const Vec3& d, const float bmin[3], const float bmax[3], float maxT) {
+    float tmin = 0.0f, tmax = maxT;
+    const float ro[3] = {o.x, o.y, o.z};
+    const float rd[3] = {d.x, d.y, d.z};
+    for (int i = 0; i < 3; ++i) {
+        if (std::abs(rd[i]) < 1e-8f) {
+            if (ro[i] < bmin[i] || ro[i] > bmax[i]) return false;
+        } else {
+            float inv = 1.0f / rd[i];
+            float t0 = (bmin[i] - ro[i]) * inv;
+            float t1 = (bmax[i] - ro[i]) * inv;
+            if (t0 > t1) std::swap(t0, t1);
+            if (t0 > tmin) tmin = t0;
+            if (t1 < tmax) tmax = t1;
+            if (tmax < tmin) return false;
+        }
+    }
+    return true;
+}
+
+bool RayTriangle(const Vec3& o, const Vec3& d, const Vec3& v0, const Vec3& v1, const Vec3& v2, float& tOut) {
+    const Vec3 e1 = v1 - v0;
+    const Vec3 e2 = v2 - v0;
+    const Vec3 p = Cross(d, e2);
+    const float det = Dot(e1, p);
+    if (std::abs(det) < 1e-8f) return false;
+    const float invDet = 1.0f / det;
+    const Vec3 s = o - v0;
+    const float u = Dot(s, p) * invDet;
+    if (u < 0.0f || u > 1.0f) return false;
+    const Vec3 q = Cross(s, e1);
+    const float v = Dot(d, q) * invDet;
+    if (v < 0.0f || u + v > 1.0f) return false;
+    const float t = Dot(e2, q) * invDet;
+    if (t <= 1e-4f) return false;
+    tOut = t;
+    return true;
+}
+} // namespace
+
+int GltfModel::Pick(const Vec3& rayOrigin, const Vec3& rayDir, const Vec3& offset,
+                    const Pose* pose, int poseCount, unsigned visible,
+                    bool assembled, float clipZ) const {
+    if (meshes_.empty() || !pose) return -1;
+    const bool closed = engineId_ == 1 && assembled;
+    const unsigned mode = closed ? kClosed : kSection;
+    const bool useClip = clipZ < 1.9f;
+    const Vec3 ro = rayOrigin - offset;
+    float bestT = 1e9f;
+    int bestPart = -1;
+    for (const auto& b : meshes_) {
+        if (b.gas != 0 || b.stand || b.cpuIdx.empty()) continue;
+        if (b.procedural) {
+            if (!custom_ && !b.pipe) continue;
+        } else if (custom_) {
+            if (fullShell_) {
+                if (b.joint != CrankEndLeft2 && b.joint != CrankEndRight2) continue;
+            } else if (b.tag != 0 || b.joint <= Piston2) {
+                continue;
+            }
+        }
+        if (b.joint < 0 || b.joint >= poseCount) continue;
+        const auto& joint = pose[b.joint];
+        const auto& binding = bindings_[b.joint];
+        if (!(b.modes & mode) || !(visible & (1u << binding.control)) ||
+            std::abs(joint.strength) < 1e-5f) continue;
+        Vec3 lo, ld;
+        if (!InverseTransformRay(joint.model, ro, rayDir, lo, ld)) continue;
+        if (!RayAabb(lo, ld, b.aabbMin, b.aabbMax, bestT)) continue;
+        const float* pos = b.cpuPos.data();
+        const size_t n = b.cpuIdx.size();
+        for (size_t k = 0; k + 2 < n; k += 3) {
+            const uint32_t i0 = b.cpuIdx[k] * 3, i1 = b.cpuIdx[k + 1] * 3, i2 = b.cpuIdx[k + 2] * 3;
+            const Vec3 v0{pos[i0], pos[i0 + 1], pos[i0 + 2]};
+            const Vec3 v1{pos[i1], pos[i1 + 1], pos[i1 + 2]};
+            const Vec3 v2{pos[i2], pos[i2 + 1], pos[i2 + 2]};
+            float t = 0.0f;
+            if (RayTriangle(lo, ld, v0, v1, v2, t) && t < bestT) {
+                if (useClip) {
+                    const Vec3 hitW = ro + rayDir * t;
+                    if (hitW.z > clipZ) continue;
+                }
+                bestT = t;
+                bestPart = binding.control;
+            }
+        }
+    }
+    return bestPart;
+}
+
+int GltfModel::PickInline(const Vec3& rayOrigin, const Vec3& rayDir, const Vec3& offset,
+                          const Pose* poses, int cylinders, unsigned visible,
+                          bool assembled, float clipZ) const {
+    if (meshes_.empty() || !poses || cylinders < 1 || engineId_ != 1) return -1;
+    const unsigned mode = assembled ? kClosed : kSection;
+    const bool useClip = clipZ < 1.9f;
+    const Vec3 ro = rayOrigin - offset;
+    const int J = joints_;
+    float bestT = 1e9f;
+    int bestPart = -1;
+    for (int i = 0; i < cylinders; ++i) {
+        for (const auto& b : meshes_) {
+            if (b.gas != 0 || b.stand || b.cpuIdx.empty()) continue;
+            if (b.joint < 0 || b.joint >= J || b.joint == InlineHousing2 ||
+                b.joint == CrankEndLeft2 || b.joint == CrankEndRight2) continue;
+            if (b.procedural) {
+                if (!custom_ && !b.pipe) continue;
+            } else if (custom_) {
+                if (fullShell_) continue;
+                if (b.tag != 0 || b.joint <= Piston2) continue;
+            }
+            const auto& binding = bindings_[b.joint];
+            if (!(b.modes & mode) || !(visible & (1u << binding.control))) continue;
+            const auto& joint = poses[i * J + b.joint];
+            if (std::abs(joint.strength) < 1e-5f) continue;
+            Mat4 model = joint.model;
+            if (b.pipe && cylinders > 1) {
+                const float k = i - (cylinders - 1) * 0.5f;
+                const float fan = -std::clamp(k * Radians(4.5f), -Radians(9.5f), Radians(9.5f));
+                model = Multiply(model, About({pipePivotX_, pipePivotY_, 0.f}, Mat4::RotateY(fan)));
+            }
+            Vec3 lo, ld;
+            if (!InverseTransformRay(model, ro, rayDir, lo, ld)) continue;
+            if (!RayAabb(lo, ld, b.aabbMin, b.aabbMax, bestT)) continue;
+            const float* pos = b.cpuPos.data();
+            const size_t n = b.cpuIdx.size();
+            for (size_t k = 0; k + 2 < n; k += 3) {
+                const uint32_t i0 = b.cpuIdx[k] * 3, i1 = b.cpuIdx[k + 1] * 3, i2 = b.cpuIdx[k + 2] * 3;
+                const Vec3 v0{pos[i0], pos[i0 + 1], pos[i0 + 2]};
+                const Vec3 v1{pos[i1], pos[i1 + 1], pos[i1 + 2]};
+                const Vec3 v2{pos[i2], pos[i2 + 1], pos[i2 + 2]};
+                float t = 0.0f;
+                if (RayTriangle(lo, ld, v0, v1, v2, t) && t < bestT) {
+                    if (useClip) {
+                        const Vec3 hitW = ro + rayDir * t;
+                        if (hitW.z > clipZ) continue;
+                    }
+                    bestT = t;
+                    bestPart = binding.control;
+                }
+            }
+        }
+    }
+    return bestPart;
 }
 } // namespace engine

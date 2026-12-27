@@ -74,6 +74,10 @@ public:
     void MoveAssembly(float dx, float dy);  // drag on the ground plane
     void ResetAssembly();
     void SetPlaneOffset(float x, float z);
+    void SetViewportInsets(float left, float top, float right, float bottom);
+    void SetClipZ(float z);
+    void HandCrank(float deltaDegrees);
+    int PickPart(float nx, float ny) const;
 
     void SetThermal(int status, float headroom);
     struct ControlsSnapshot {

@@ -969,7 +969,8 @@ void ColdStart::Exchange2T(Cylinder2T& c, double dt, double phase) {
 
     // Blow-by past worn rings: while the cylinder is above crankcase pressure,
     // charge leaks past the rings into the case, lowering trapped compression
-    // and diluting the crankcase mixture.
+    // and diluting the crankcase mixture. Uses smooth implicit relaxation so
+    // large leak orifices stay unconditionally stable near TDC at low RPM.
     const double seal = std::max(0.0, (c.wear - 0.05) / 0.95);
     if (seal > 0 && c.mass > 1e-12) {
         const double pCylNow = (gammaGas - 1) * c.energy / vCyl;
@@ -979,8 +980,12 @@ void ColdStart::Exchange2T(Cylinder2T& c, double dt, double phase) {
                 (geom_.bore / rd::bore) * (geom_.bore / rd::bore);
             const double donorT = c.energy / (c.mass * cv);
             const double slope = (gammaGas - 1) * cp * donorT * (1 / vCyl + 1 / vCase);
-            const double dm = std::min({Transfer(pCylNow, pCaseNow, donorT, leakArea, dt),
-                                        (pCylNow - pCaseNow) / slope, c.mass * 0.5});
+            const double dP = pCylNow - pCaseNow;
+            const double cap = dP / slope;
+            const double dmExplicit = Transfer(pCylNow, pCaseNow, donorT, leakArea, dt);
+            const double dm = std::min(
+                cap > 1e-18 ? cap * (1.0 - std::exp(-dmExplicit / cap)) : 0.0,
+                c.mass * 0.5);
             if (dm > 0) {
                 const double fAir = std::clamp(c.air / c.mass, 0.0, 1.0);
                 const double fFuel = std::clamp(c.fuel / c.mass, 0.0, 1.0);
@@ -992,6 +997,8 @@ void ColdStart::Exchange2T(Cylinder2T& c, double dt, double phase) {
                 c.caseAir += dm * fAir;
                 c.caseFuel += dm * fFuel;
                 c.caseEnergy += dm * cp * donorT;
+                pCyl = (gammaGas - 1) * c.energy / vCyl;
+                pCase = (gammaGas - 1) * c.caseEnergy / vCase;
             }
         }
     }

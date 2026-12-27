@@ -935,7 +935,55 @@ void BuildExpansionChamber(Collector& c, const Geometry2T& g) {
             startX + s5 - 7.0, startX + s5, {0, y, 0}, 48);
 }
 
-std::vector<ProceduralBatch> ExportCollector(Collector& c, bool pipe = false) {
+void BuildBenchStand(Collector& c, int cylinders, const Geometry2T& g) {
+    const double railX = InlineRailX(g);
+    const double railY = InlineRailY(g);
+    const double floorY = BenchFloorYMm2T(g);
+    const double baseH = 9.0;
+    const double baseTop = floorY + baseH;
+    const double spanHalfZ = cylinders > 1
+        ? (cylinders - 1) * g.inlinePitchMm * 0.5 + 48.0
+        : 44.0;
+    const double baseHalfX = std::max(railX + 26.0, 68.0);
+    const double baseHalfZ = spanHalfZ + 18.0;
+
+    Mesh& base = c.mesh(InlineHousing2, kBoth, "dark");
+    Mesh& frame = c.mesh(InlineHousing2, kBoth, "crank");
+    Mesh& steel = c.mesh(InlineHousing2, kBoth, "steel");
+
+    // Heavy anodized bench baseplate + 4 rubber corner pads on floorY.
+    AddBox(base, {0.0, floorY + baseH * 0.5 + 2.0, 0.0},
+           baseHalfX * 2.0, baseH - 2.0, baseHalfZ * 2.0);
+    for (const double sx : {-1.0, 1.0}) {
+        for (const double sz : {-1.0, 1.0}) {
+            AddBox(base, {sx * (baseHalfX - 10.0), floorY + 1.5, sz * (baseHalfZ - 10.0)},
+                   16.0, 3.0, 16.0);
+        }
+    }
+
+    // Two machined upright stanchion rails reaching up to the crankcase mounting lugs.
+    const double legTop = railY + 7.0;
+    const double legH = std::max(12.0, legTop - baseTop);
+    const double zPosts[2] = {-spanHalfZ + 12.0, spanHalfZ - 12.0};
+    for (const double sx : {-1.0, 1.0}) {
+        const double x = sx * railX;
+        // Horizontal cradle bar along Z under the crankcase lugs.
+        AddBox(frame, {x, railY - 5.5, 0.0}, 14.0, 11.0, spanHalfZ * 2.0);
+        for (const double z : zPosts) {
+            AddBox(frame, {x, baseTop + legH * 0.5, z}, 14.0, legH, 14.0);
+            // Diagonal outer gusset foot onto baseplate.
+            AddBox(frame, {x + sx * 10.0, baseTop + 7.0, z}, 12.0, 14.0, 10.0);
+            // Machined mounting bolt head on lug axis.
+            AddRing(steel, AZ, 0.0, 5.2, z - 10.5, z + 10.5, {x, railY, 0.0}, 6);
+        }
+    }
+    // Lower transverse tie-beams joining left and right stanchions.
+    for (const double z : zPosts) {
+        AddBox(frame, {0.0, baseTop + 7.0, z}, railX * 2.0 - 10.0, 10.0, 10.0);
+    }
+}
+
+std::vector<ProceduralBatch> ExportCollector(Collector& c, bool pipe = false, bool stand = false) {
     std::vector<ProceduralBatch> out;
     for (auto& e : c.entries) {
         if (e.mesh.idx.empty()) continue;
@@ -944,6 +992,7 @@ std::vector<ProceduralBatch> ExportCollector(Collector& c, bool pipe = false) {
         b.modes = e.modes;
         b.material = e.material;
         b.pipe = pipe;
+        b.stand = stand;
         b.vertices.reserve(e.mesh.verts.size());
         for (const auto& v : e.mesh.verts) {
             ProceduralVertex pv{};
@@ -953,7 +1002,12 @@ std::vector<ProceduralBatch> ExportCollector(Collector& c, bool pipe = false) {
             pv.normal[0] = static_cast<float>(v.nx);
             pv.normal[1] = static_cast<float>(v.ny);
             pv.normal[2] = static_cast<float>(v.nz);
-            pv.ao = 1.0f;
+            // Subtle analytic sky/cavity ambient occlusion so fin troughs,
+            // ring grooves and underside faces read with depth instead of flat 1.0.
+            const float up = 0.5f + 0.5f * static_cast<float>(v.ny);
+            float ao = 0.76f + 0.24f * up;
+            if (!stand && !pipe && v.y < -15.0) ao *= 0.90f;
+            pv.ao = std::clamp(ao, 0.65f, 1.0f);
             b.vertices.push_back(pv);
         }
         b.indices = std::move(e.mesh.idx);
@@ -986,7 +1040,13 @@ std::vector<ProceduralBatch> BuildParametric2T(const Geometry2T& g) {
 std::vector<ProceduralBatch> BuildExpansionChamber2T(const Geometry2T& g) {
     Collector c;
     BuildExpansionChamber(c, g);
-    return ExportCollector(c, true);
+    return ExportCollector(c, true, false);
+}
+
+std::vector<ProceduralBatch> BuildBenchStand2T(int cylinders, const Geometry2T& g) {
+    Collector c;
+    BuildBenchStand(c, cylinders, g);
+    return ExportCollector(c, false, true);
 }
 
 } // namespace engine

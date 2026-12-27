@@ -14,9 +14,15 @@ public:
     void Zoom(float deltaDistance);
 
     void SetViewport(int width, int height);
+    // Normalized NDC lens shift (-1..1) so floating HUD/sheets never obscure
+    // the framed engine without distorting perspective.
+    void SetProjectionOffset(float ndcX, float ndcY);
 
     // Width and height are measured in world units at the focal plane.
     void Frame(Vec3 target, float width, float height, float yaw, float pitch);
+
+    // Unprojects normalized viewport coords (0..1, origin top-left) to a world ray.
+    void ScreenRay(float nx, float ny, Vec3& origin, Vec3& direction) const;
 
     Mat4 ViewMatrix() const;
     Mat4 ProjectionMatrix() const;
@@ -37,6 +43,8 @@ private:
     float pitch_{0.610865238f};  // ~35 degrees
     int viewportWidth_{1};
     int viewportHeight_{1};
+    float ndcOffsetX_{0.0f};
+    float ndcOffsetY_{0.0f};
 
     static constexpr float kFov = 30.0f;
     float minDistance_{.7f};

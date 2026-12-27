@@ -87,6 +87,10 @@ object NativeBridge {
     external fun nativeSetAngleDegrees(handle: Long, degrees: Float)
     external fun nativeMoveAssembly(handle: Long, dx: Float, dy: Float)
     external fun nativeResetAssembly(handle: Long)
+    external fun nativeSetViewportInsets(handle: Long, left: Float, top: Float, right: Float, bottom: Float)
+    external fun nativeSetClipZ(handle: Long, z: Float)
+    external fun nativeHandCrank(handle: Long, deltaDegrees: Float)
+    external fun nativePickPart(handle: Long, nx: Float, ny: Float): Int
     external fun nativeGetControls(handle: Long): Map<String, Any?>?
 
     // Adaptive resolution.

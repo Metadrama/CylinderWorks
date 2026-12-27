@@ -70,6 +70,12 @@ object EngineControlRegistry {
         fun resetAssembly()
         fun setMoveMode(on: Boolean)
 
+        // Spatial workbench controls.
+        fun setViewportInsets(left: Float, top: Float, right: Float, bottom: Float)
+        fun setClipZ(z: Float)
+        fun handCrank(deltaDegrees: Float)
+        fun pickPart(nx: Float, ny: Float): Int
+
         // Camera
         fun orbit(dx: Float, dy: Float)
         fun pan(dx: Float, dy: Float)
@@ -79,6 +85,7 @@ object EngineControlRegistry {
 
     private val lock = ReentrantLock()
     private var controller: Controller? = null
+    private var pickListener: ((Int) -> Unit)? = null
 
     fun register(controller: Controller) {
         lock.withLock { this.controller = controller }
@@ -90,6 +97,15 @@ object EngineControlRegistry {
                 this.controller = null
             }
         }
+    }
+
+    fun setPartPickListener(listener: ((Int) -> Unit)?) {
+        lock.withLock { this.pickListener = listener }
+    }
+
+    fun notifyPartPicked(part: Int) {
+        val listener = lock.withLock { this.pickListener }
+        listener?.invoke(part)
     }
 
     fun current(): Controller? = lock.withLock { controller }

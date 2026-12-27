@@ -5,6 +5,7 @@
 #include "engine/core/adaptive_resolution.h"
 #include "engine/core/camera.h"
 #include "engine/core/engine_core.h"
+#include "engine/core/grid_plane.h"
 
 namespace engine {
 
@@ -42,6 +43,8 @@ public:
     bool SetEngine(int engineId);
     void SetCameraPreset(int preset);
     void SetFocusCylinder(int slot);
+    void SetViewportInsets(float left, float top, float right, float bottom);
+    int PickPart(float nx, float ny) const;
     void RefreshFraming() { FrameModel(); }
     int CameraPreset() const { return preset_; }
     void MoveAssemblyByScreenDelta(float dx, float dy);
@@ -59,6 +62,7 @@ public:
 private:
     EngineCore engineCore_{};
     OrbitCamera camera_{};
+    GridPlane floor_{};
     int preset_ = 0;
     int viewWidth_ = 1, viewHeight_ = 1;
     int renderWidth_ = 1, renderHeight_ = 1;

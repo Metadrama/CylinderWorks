@@ -34,9 +34,11 @@ void SceneRenderer::Initialize() {
     glDisable(GL_CULL_FACE);
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE);
+    floor_.Initialize();
 }
 
 void SceneRenderer::Destroy() {
+    floor_.Destroy();
     engineCore_.ReleaseGraphics();
 }
 
@@ -117,6 +119,20 @@ void SceneRenderer::SetCameraPreset(int preset) {
 void SceneRenderer::SetFocusCylinder(int slot) {
     engineCore_.SetFocusCylinder(slot);
     if (preset_ >= 0) FrameModel();
+}
+void SceneRenderer::SetViewportInsets(float left, float top, float right, float bottom) {
+    // Shift NDC projection origin into the unobstructed safe rectangle.
+    const float l = std::clamp(left, 0.f, 0.6f);
+    const float t = std::clamp(top, 0.f, 0.6f);
+    const float r = std::clamp(right, 0.f, 0.6f);
+    const float b = std::clamp(bottom, 0.f, 0.6f);
+    camera_.SetProjectionOffset(l - r, b - t);
+}
+int SceneRenderer::PickPart(float nx, float ny) const {
+    if (!std::isfinite(nx) || !std::isfinite(ny)) return -1;
+    Vec3 origin{}, dir{};
+    camera_.ScreenRay(nx, ny, origin, dir);
+    return engineCore_.PickPart(origin, dir);
 }
 void SceneRenderer::FrameModel() {
     if (preset_ < 0) return;
@@ -280,8 +296,18 @@ SceneRenderer::Frame SceneRenderer::Capture() {
 
 void SceneRenderer::Render(const Frame& frame) {
     glViewport(0, 0, frame.width, frame.height);
-    glClearColor(.045f, .051f, .057f, 1.f);
+    glClearColor(.055f, .062f, .072f, 1.f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    const float floorY = frame.engine.engine == 1
+        ? static_cast<float>(BenchFloorYMm2T(frame.engine.geometry) * 0.01)
+        : -0.98f;
+    const float spanZ = frame.engine.engine == 1 && frame.engine.cylinders > 1
+        ? (frame.engine.cylinders - 1) * static_cast<float>(frame.engine.geometry.inlinePitchMm * 0.005) + 0.72f
+        : 0.78f;
+    const float spanX = frame.engine.engine == 1
+        ? std::max(0.85f, static_cast<float>(frame.engine.geometry.crankcaseRadius * 0.015))
+        : 0.95f;
+    floor_.Draw(frame.vp, frame.engine.offset, floorY, frame.eye, spanX, spanZ, frame.quality);
     engineCore_.Render(frame.engine, frame.vp, frame.eye, frame.quality);
 }
 } // namespace engine

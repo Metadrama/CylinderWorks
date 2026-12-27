@@ -459,6 +459,28 @@ Java_com_example_cylinderworks_engine_NativeBridge_nativeResetAssembly(JNIEnv* e
     renderer->ResetAssembly();
 }
 
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetViewportInsets(
+    JNIEnv*, jclass, jlong handle, jfloat left, jfloat top, jfloat right, jfloat bottom) {
+    if (auto* renderer = FromHandle(handle)) renderer->SetViewportInsets(left, top, right, bottom);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetClipZ(JNIEnv*, jclass, jlong handle, jfloat z) {
+    if (auto* renderer = FromHandle(handle)) renderer->SetClipZ(z);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeHandCrank(JNIEnv*, jclass, jlong handle, jfloat deltaDegrees) {
+    if (auto* renderer = FromHandle(handle)) renderer->HandCrank(deltaDegrees);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativePickPart(JNIEnv*, jclass, jlong handle, jfloat nx, jfloat ny) {
+    if (auto* renderer = FromHandle(handle)) return renderer->PickPart(nx, ny);
+    return -1;
+}
+
 JNIEXPORT jobject JNICALL
 Java_com_example_cylinderworks_engine_NativeBridge_nativeGetControls(JNIEnv* env, jclass /*clazz*/, jlong handle) {
     auto* renderer = FromHandle(handle);

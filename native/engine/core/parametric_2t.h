@@ -25,6 +25,7 @@ struct ProceduralBatch {
     unsigned modes = 1u | 2u;         // 1 section, 2 closed assembly
     const char* material = "steel";   // assembly.py palette key
     bool pipe = false;                // exhaust expansion chamber, drawn for stock too
+    bool stand = false;               // workshop bench stand bolted to crankcase lugs
     std::vector<ProceduralVertex> vertices;
     std::vector<uint32_t> indices;
 };
@@ -46,5 +47,13 @@ std::vector<ProceduralBatch> BuildInline2T(int cylinders, const Geometry2T& geom
 // module is exported; inline draws it once per cylinder. Built for stock,
 // custom and inline two-strokes so the visible pipe always matches the solver.
 std::vector<ProceduralBatch> BuildExpansionChamber2T(const Geometry2T& geometry);
+
+// Grounded workshop bench stand bolted to the crankcase mounting lugs
+// (x = +-InlineRailX, y = InlineRailY) down to floorYMm = -(crankcaseRadius + 46).
+std::vector<ProceduralBatch> BuildBenchStand2T(int cylinders, const Geometry2T& geometry);
+
+inline double BenchFloorYMm2T(const Geometry2T& g) {
+    return -(g.crankcaseRadius + 46.0);
+}
 
 } // namespace engine

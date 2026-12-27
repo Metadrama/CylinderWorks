@@ -247,6 +247,7 @@ EngineCore::Frame EngineCore::Capture() const {
     f.gas = gas;
     f.cylinders = CylinderCount();
     f.focusCylinder = FocusCylinder();
+    f.clipZ = clipZ_;
     if (engineId_ == 1) {
         const double cycle = 2.0 * 3.14159265358979323846;
         for (int i = 0; i < f.cylinders; ++i) {
@@ -288,7 +289,7 @@ void EngineCore::Render(const Frame& f, const Mat4& viewProj, const Vec3& camera
         if (f.cylinders <= 1) {
             const auto poses = PositionMechanism2T(f.angle, t, f.gas, quality, f.geometry);
             assembly2_.Draw(viewProj, f.offset, cameraPos, poses.data(), Joint2TCount, f.visible,
-                            quality, f.angle, t.temperatureK, f.assembled);
+                            quality, f.angle, t.temperatureK, f.assembled, f.clipZ);
         } else {
             std::array<Pose, ColdStart::kMaxCylinders * Joint2TCount> poses{};
             std::array<GltfModel::InlineDrawInfo, ColdStart::kMaxCylinders> info{};
@@ -313,13 +314,58 @@ void EngineCore::Render(const Frame& f, const Mat4& viewProj, const Vec3& camera
                 info[i] = {z, float(d.temperatureK)};
             }
             assembly2_.DrawInline(viewProj, f.offset, cameraPos, poses.data(), f.cylinders,
-                                  info.data(), f.visible, quality, f.angle, f.assembled);
+                                  info.data(), f.visible, quality, f.angle, f.assembled, f.clipZ);
         }
     } else {
         const auto poses = PositionMechanism(f.angle, t, f.gas, quality);
         assembly_.Draw(viewProj, f.offset, cameraPos, poses.data(), JointCount, f.visible,
-                       quality, f.angle, t.temperatureK);
+                       quality, f.angle, t.temperatureK, false, f.clipZ);
     }
+}
+
+void EngineCore::SetClipZ(float z) {
+    if (!std::isfinite(z)) return;
+    clipZ_ = std::clamp(z, -1.2f, 2.0f);
+}
+
+void EngineCore::HandCrank(float deltaDegrees) {
+    if (!std::isfinite(deltaDegrees)) return;
+    if (!paused_ && State() != RunState::Stopped) return;
+    const float cycle = engineId_ == 1 ? 360.f : 720.f;
+    float deg = AngleDegrees() + deltaDegrees;
+    deg = std::fmod(deg, cycle);
+    if (deg < 0.f) deg += cycle;
+    angle_ = Radians(deg);
+    preview_ = true;
+}
+
+int EngineCore::PickPart(const Vec3& rayOrigin, const Vec3& rayDir) const {
+    const Frame f = Capture();
+    const auto& t = f.telemetry;
+    if (f.engine == 1) {
+        if (f.cylinders <= 1) {
+            const auto poses = PositionMechanism2T(f.angle, t, false, 0, f.geometry);
+            return assembly2_.Pick(rayOrigin, rayDir, f.offset, poses.data(), Joint2TCount,
+                                   f.visible, f.assembled, f.clipZ);
+        }
+        std::array<Pose, ColdStart::kMaxCylinders * Joint2TCount> poses{};
+        for (int i = 0; i < f.cylinders; ++i) {
+            View2T v;
+            const auto& d = f.cylinderDisplay[i];
+            v.reedMm = float(d.reedMm);
+            auto module = PositionMechanism2TView(f.localAngle[i], f.geometry, false, 0, v);
+            const float z = (i - (f.cylinders - 1) * 0.5f) *
+                            static_cast<float>(f.geometry.inlinePitchMm * 0.01);
+            OffsetMechanism2T(module, z);
+            for (int j = 0; j < Joint2TCount; ++j)
+                poses[static_cast<size_t>(i * Joint2TCount + j)] = module[j];
+        }
+        return assembly2_.PickInline(rayOrigin, rayDir, f.offset, poses.data(), f.cylinders,
+                                     f.visible, f.assembled, f.clipZ);
+    }
+    const auto poses = PositionMechanism(f.angle, t, false, 0);
+    return assembly_.Pick(rayOrigin, rayDir, f.offset, poses.data(), JointCount,
+                          f.visible, false, f.clipZ);
 }
 
 } // namespace engine
