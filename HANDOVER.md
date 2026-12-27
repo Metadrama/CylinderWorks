@@ -73,11 +73,27 @@ Do not overwrite older release files; create new versioned files exclusively.
 - Commit `f191ba0` (v0.13.0) and `20a54ae` (v0.3.0 Mechanical Reality checkpoint) are on `origin/master`.
 - In this sandbox, direct `git push` to github.com returned HTTP 502 through the egress proxy; GitHub Git Data API (or the GitHub MCP tools) works, and `http://ghp-ro.alibaba-inc.com/github.com/Metadrama/CylinderWorks.git` provides read-only fetch/ls-remote.
 
-## UI reorganisation (unreleased, branch `ui/run-lab-build`)
+## UI reorganisation (unreleased, branch `ui/run-lab-build`, PR #12)
 
+- PR: https://github.com/Metadrama/CylinderWorks/pull/12 (`ui/run-lab-build` → `master`, commit `dfedfd3`; UI-only, version intentionally not bumped).
 - Merged `Explore` + `Test` into **Lab** (`Cycle`, `Gauges`, `Dyno`, `Health`, `What-if`). Bottom nav is now `Run | Lab | Build | [View] [Settings] [Expand]`.
 - Moved view modes, part-label toggle, shell, camera presets and visible parts into a live-updating global **View** bottom sheet (keeps `Cutaway` on first open of `Lab`).
 - Moved `Rebuild engine…` into **Lab → Health** (replacing the bounce from `Health` to `Build → Builds`).
 - Moved `Device & simulation` into **Settings** with a live-updating bottom sheet, added a `Part labels in Lab` toggle in Settings, and renamed `Growth / Conserve / Autophagy` to `High / Balanced / Low`.
 - Collapsed `Starting system` on `Run` while running, added inline `Stop engine` on `Dyno`, folded secondary `Derived geometry` into `More derived values`, and cleaned up internal jargon (`Lab governor` → `Hold rpm`, `Motion` → `Mechanism`, `Flow` → `Gas flow`, `Pose only` → `Paused`).
-- Full map in `docs/UI_MAP.md`. Version intentionally not bumped.
+- Full map in `docs/UI_MAP.md`.
+
+### Verification & APK (2026-12-27/28)
+
+- `flutter test`: **76/76 passed**.
+- `flutter analyze --no-fatal-infos`: **0 errors, 0 warnings** (25 pre-existing `material.dart` infos only).
+- Built release APK on Windows: `build/app/outputs/flutter-apk/app-arm64-v8a-release.apk` (**23.67 MB**, SHA-256 `FD469A0D8DF465697AACC1204D9AEB8C3A8B297CB9EB91F5F64A6B5DC062B5B0`).
+- Installed and visually verified on **WSA** (`127.0.0.1:58526`, 1920×1080 landscape): `Run`, `Lab` (keeps `Cutaway` + 7 part labels), and global `View` sheet. Old v0.13.0 debug-signed APK had to be uninstalled first due to signature mismatch.
+- WSA `wm size 1080x2340` portrait override rendered the Flutter panel black (reset back to `1920×1080` / `200 dpi`); phone portrait ergonomics still need an S21 Ultra check.
+
+### Open / next (updated 2026-12-28)
+
+- Review/merge PR #12 once S21 Ultra portrait feel is checked.
+- **4-stroke next:** Currently fixed to `assets/3d/cutaway.glb` (60×80 mm, 226.19 cc, 4,200 rpm limit) with no `parametric_4t.cpp`. Decide between hybrid (keep/upgrade `.glb` castings + procedural moving valvetrain/piston/crank) vs. pure procedural C++.
+- **Component layer (top-end slice):** Replace abstract parameters/single wear scalar with real parts (pistons, ring sets, bore classes) and granular service.
+- **Visual/native polish noted in WSA walkthrough:** Tone down cutaway combustion glow (washes out metal while running), and check `Step to TDC →` behaviour while stopped.
