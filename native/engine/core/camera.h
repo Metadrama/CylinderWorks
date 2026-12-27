@@ -40,7 +40,7 @@ private:
 
     static constexpr float kFov = 30.0f;
     float minDistance_{.7f};
-    float maxDistance_{20.0f};
+    float maxDistance_{64.0f};
 };
 
 }  // namespace engine

@@ -105,28 +105,28 @@ class DiagnosticsSnapshot {
       return DiagnosticsSnapshot();
     }
 
-    T? _cast<T>(Object? value) => value is T ? value : null;
-    double? _asDouble(Object? value) => value is num ? value.toDouble() : null;
-    int? _asInt(Object? value) => value is num ? value.toInt() : null;
+    T? cast<T>(Object? value) => value is T ? value : null;
+    double? asDouble(Object? value) => value is num ? value.toDouble() : null;
+    int? asInt(Object? value) => value is num ? value.toInt() : null;
 
     return DiagnosticsSnapshot(
-      fps: _asDouble(map['fps']),
-      frameTimeMs: _asDouble(map['frameTimeMs']),
-      surfaceWidth: _asInt(map['surfaceWidth']),
-      surfaceHeight: _asInt(map['surfaceHeight']),
-      renderWidth: _asInt(map['renderWidth']),
-      renderHeight: _asInt(map['renderHeight']),
-      renderScale: _asDouble(map['renderScale']),
-      frameCount: _asInt(map['frameCount']),
-      gpuRenderer: _cast<String>(map['gpuRenderer']),
-      gpuVendor: _cast<String>(map['gpuVendor']),
-      gpuVersion: _cast<String>(map['gpuVersion']),
-      cpuHardware: _cast<String>(map['cpuHardware']),
-      socModel: _cast<String>(map['socModel']),
-      socManufacturer: _cast<String>(map['socManufacturer']),
-      deviceModel: _cast<String>(map['deviceModel']),
-      deviceManufacturer: _cast<String>(map['deviceManufacturer']),
-      eglReady: _cast<bool>(map['eglReady']),
+      fps: asDouble(map['fps']),
+      frameTimeMs: asDouble(map['frameTimeMs']),
+      surfaceWidth: asInt(map['surfaceWidth']),
+      surfaceHeight: asInt(map['surfaceHeight']),
+      renderWidth: asInt(map['renderWidth']),
+      renderHeight: asInt(map['renderHeight']),
+      renderScale: asDouble(map['renderScale']),
+      frameCount: asInt(map['frameCount']),
+      gpuRenderer: cast<String>(map['gpuRenderer']),
+      gpuVendor: cast<String>(map['gpuVendor']),
+      gpuVersion: cast<String>(map['gpuVersion']),
+      cpuHardware: cast<String>(map['cpuHardware']),
+      socModel: cast<String>(map['socModel']),
+      socManufacturer: cast<String>(map['socManufacturer']),
+      deviceModel: cast<String>(map['deviceModel']),
+      deviceManufacturer: cast<String>(map['deviceManufacturer']),
+      eglReady: cast<bool>(map['eglReady']),
     );
   }
 }
@@ -206,7 +206,7 @@ class _MonitoringOverlayState extends State<MonitoringOverlay> {
     if (!_expanded) {
       return _Pill(
         label: _snapshot.fpsLabel,
-        color: theme.colorScheme.surface.withOpacity(0.55),
+        color: theme.colorScheme.surface.withValues(alpha:0.55),
         onTap: () => setState(() => _expanded = true),
       );
     }
@@ -214,7 +214,7 @@ class _MonitoringOverlayState extends State<MonitoringOverlay> {
     return Container(
       width: widget.compact ? null : 250,
       decoration: BoxDecoration(
-        color: theme.colorScheme.surface.withOpacity(0.88),
+        color: theme.colorScheme.surface.withValues(alpha:0.88),
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: Colors.white12),
       ),
@@ -327,7 +327,7 @@ class _InfoLine extends StatelessWidget {
             width: 60,
             child: Text(label,
                 style: baseStyle?.copyWith(
-                    fontWeight: FontWeight.w600, color: Colors.white.withOpacity(0.65))),
+                    fontWeight: FontWeight.w600, color: Colors.white.withValues(alpha:0.65))),
           ),
           Expanded(
             child: Text(value, style: baseStyle, maxLines: 2, overflow: TextOverflow.ellipsis),

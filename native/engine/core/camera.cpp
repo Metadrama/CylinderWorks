@@ -78,7 +78,7 @@ Mat4 OrbitCamera::ViewMatrix() const {
 
 Mat4 OrbitCamera::ProjectionMatrix() const {
     const float aspect = static_cast<float>(viewportWidth_) / static_cast<float>(viewportHeight_);
-    return Perspective(Radians(kFov), aspect, 0.05f, 64.0f);
+    return Perspective(Radians(kFov), aspect, 0.05f, 128.0f);
 }
 
 Vec3 OrbitCamera::EyePosition() const {

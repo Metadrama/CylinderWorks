@@ -16,6 +16,7 @@ target_include_directories(cw_desktop_host
 target_compile_options(cw_desktop_host
     PRIVATE
         $<$<CONFIG:Release>:-O3>
+        -fno-fast-math
         -Wall
         -Wextra
         -Werror

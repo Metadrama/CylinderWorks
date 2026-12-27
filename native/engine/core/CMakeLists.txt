@@ -2,13 +2,18 @@ add_library(engine_core STATIC
     camera.cpp
     shader_program.cpp
     gltf_model.cpp
+    parametric_2t.cpp
     cold_start.cpp
+    engine_audio.cpp
     engine_core.cpp
     scene_renderer.cpp
 )
 
-# Keep the renderer's fast math, but preserve IEEE semantics in the cycle solver.
-set_source_files_properties(cold_start.cpp PROPERTIES COMPILE_OPTIONS "-fno-fast-math")
+# Preserve IEEE checks on throttle demand, configured inputs, geometry and
+# frame timing as well as solver inputs; -Ofast assumes finite values.
+set_source_files_properties(cold_start.cpp engine_core.cpp scene_renderer.cpp
+    engine_audio.cpp gltf_model.cpp parametric_2t.cpp
+    PROPERTIES COMPILE_OPTIONS "-fno-fast-math")
 
 target_include_directories(engine_core
     PUBLIC

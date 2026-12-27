@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+
 #include "engine/core/adaptive_resolution.h"
 #include "engine/core/camera.h"
 #include "engine/core/engine_core.h"
@@ -23,19 +25,36 @@ public:
     int Quality() const { return quality_; }
 
     // Prepare before allocating/binding the target. Render never resizes it.
-    void PrepareFrame(float deltaSeconds);
-    void Render(float deltaSeconds);
+    void PrepareFrame(float deltaSeconds, int thermal = -1, float headroom = -1, bool limited = false);
+    struct Frame {
+        EngineCore::Frame engine;
+        Mat4 vp;
+        Vec3 eye;
+        int width, height, quality;
+    };
+    Frame Capture();
+    void Render(const Frame& frame);
     void Orbit(float dx, float dy);
     void Pan(float dx, float dy);
     void Zoom(float delta);
     void ResetCamera() { SetCameraPreset(0); }
     void FrameModel();
+    bool SetEngine(int engineId);
     void SetCameraPreset(int preset);
+    void SetFocusCylinder(int slot);
+    void RefreshFraming() { FrameModel(); }
     int CameraPreset() const { return preset_; }
     void MoveAssemblyByScreenDelta(float dx, float dy);
     EngineCore& Core() { return engineCore_; }
     const EngineCore& Core() const { return engineCore_; }
     OrbitCamera& Camera() { return camera_; }
+    // Normalised viewport positions (0..1, origin top-left) for the part
+    // groups currently visible, so the UI can anchor tappable labels.
+    struct PartAnchors {
+        std::array<double, 14> coords{};
+        unsigned mask = 0;
+    };
+    PartAnchors ProjectPartAnchors() const;
 
 private:
     EngineCore engineCore_{};

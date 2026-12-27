@@ -1,33 +1,38 @@
-# cylinderworks
+# CylinderWorks
 
-Flutter-based engine simulator prototype with a native 3D rendering baseline.
+A real-time internal-combustion engine simulator and mechanical workshop for Android and Linux.
 
-## Current milestone – Native renderer baseline
+Current version: **0.13.0** (Android versionCode 2014, ARM64, offline).
 
-- Embedded Android `SurfaceView` powered by a C++ OpenGL ES 3.0 renderer.
-- Renders a performant infinite-style ground grid with orbit / pan / zoom camera controls.
-- Renders at the device refresh rate via `AChoreographer` (falls back to a steady worker thread for older APIs).
-- Exposes a thin `dart:ffi` surface (`EngineRendererBindings`) so Flutter can issue viewport and input commands directly.
-- Keeps Flutter-side integration minimal: a single `EngineRendererView` widget hosts the native surface.
-- Adds a dismissable diagnostics overlay (FPS, backend, device) fed by native-side instrumentation.
+## What it does
+
+- **Live running model** — two-stroke (1–5 inline cylinders on one crankshaft) and four-stroke single, with starting, idle, throttle, brake, loaded dyno pulls, coast-down, health and faults.
+- **Mechanical 3D cutaway** — OpenGL ES renderer with GLB reference assembly, runtime-parametric moving parts, procedural full-shell castings for oversized two-strokes, and procedural expansion chambers.
+- **Two-stroke configuration** — bore, stroke, rod, compression, port timings and reed lift; TZM 150 and 250 MX presets; crank-angle previews before applying.
+- **Expansion chamber & scavenging** — mean-piston-speed rev limiter, automatic or editable tuned pipe length, finite-volume 1D wave solver coupled to the exhaust port, procedural 3D chamber, dimension-matched procedural audio, and pipe-pressure / delivery-ratio / trapped-charge telemetry.
+- **Explore, Build and Test workspaces** — guided cycle steps, part inspection and labels, live readings and traces, saved builds, dyno comparisons, engine health and device diagnostics.
 
 ## Building
 
+Prerequisites: Flutter SDK, Android SDK/NDK, CMake/Clang for the native engine.
+
 ```bash
-flutter pub get
-flutter run -d android
+export ANDROID_HOME=/path/to/android-sdk
+export ANDROID_SDK_ROOT=/path/to/android-sdk
+flutter test --no-pub
+flutter analyze --no-pub --no-fatal-infos
+flutter build apk --release --split-per-abi --target-platform android-arm64 --no-pub
+flutter build linux --release --no-pub
 ```
 
-> ✅ The native library is currently built for `arm64-v8a` and `armeabi-v7a` Android targets. Desktop/iOS hooks will land in later milestones.
+The Android build is offline (`--no-pub`) and requests no `INTERNET` permission. Native physics, renderer and audio sources live under `native/engine/`; tests live under `native/tests/` and `test/`.
 
-## Controls
+## Physics documentation
 
-- One finger drag → orbit camera.
-- Two finger drag → pan target.
-- Pinch → zoom.
+The equations, calibration assumptions, validation numbers and honest limits are documented in `docs/PHYSICS.md` in the delivery workspace.
 
-## Next steps
+## Notes
 
-- Enrich the renderer with engine component meshes.
-- Bridge structured telemetry (RPM, torque, cycle phase) from native physics once the solver is ready.
-- Expand the platform support matrix (desktop, iOS) using the same FFI façade.
+- TZM 150 and 250 MX dimensions are user-requested reference dimensions, not manufacturer-validated engine maps.
+- The stock two-stroke dyno baseline was intentionally re-baselined in v0.13 by the coupled pipe and scavenging model; the four-stroke model is unchanged.
+- Physical Galaxy S21 Ultra thermal, speaker and controller testing remains with the operator.

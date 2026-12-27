@@ -11,13 +11,17 @@ from bake_assembly import ASSETS, read_glb, read_accessor, write_glb
 # sRGB appearance, metallic, roughness, optional emission
 palette = {
     'casting': ('738499', .65, .46), 'fins': ('a5b4c0', .74, .34),
-    'section': ('e35a32', .30, .34), 'crank': ('738097', .81, .32),
+    'section': ('e35a32', .30, .34), 'cut2t': ('8a4a3b', .25, .52), 'crank': ('738097', .81, .32),
     'steel': ('cbd6dc', .79, .24), 'dark': ('394556', .72, .29),
     'piston': ('e1e6eb', .7, .29), 'bronze': ('db9653', .74, .32),
     'brass': ('ecbb69', .73, .27), 'intake': ('2ebcda', .48, .29),
     'exhaust': ('eb6445', .53, .32), 'ceramic': ('fbfaf4', .0, .20),
     'spark': ('b4eaff', .0, .35, [.65,.88,1]), 'fire': ('ff8326', .0, .55,[1,.30,.035]),
-    'core': ('ffdda1', .0, .55,[1,.77,.40])
+    'core': ('ffdda1', .0, .55,[1,.77,.40]),
+    # Runtime-parametric two-stroke: the sleeve and head casting are rebuilt
+    # from the configured geometry, so they carry their own material names.
+    'liner_steel': ('cbd6dc', .79, .24), 'head_fins': ('a5b4c0', .74, .34),
+    'liner_section': ('e35a32', .30, .34), 'head_section': ('e35a32', .30, .34)
 }
 
 

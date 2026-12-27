@@ -10,10 +10,51 @@ import kotlin.concurrent.withLock
 object EngineControlRegistry {
 
     interface Controller {
+        fun setEngine(engineId: Int): Boolean
         fun setRpm(rpm: Float, activeOnly: Boolean)
+        fun setThrottle(demand: Float, epoch: Int)
+        fun setIdle(mechanical: Boolean, screw: Double)
+        fun setAssembled(assembled: Boolean)
         fun setFault(fault: Int)
         fun resetCold()
+        fun setConfig(
+            bore: Double,
+            stroke: Double,
+            rod: Double,
+            compression: Double,
+            exhaustTiming: Double,
+            transferTiming: Double,
+            reedLift: Double,
+            cylinders: Int,
+            maxMeanPistonSpeed: Double,
+            pipeLength: Double,
+        )
+        fun setTune(tune: EngineTune): Map<String, Any?>
+        fun setBrake(nm: Double)
+        fun setPull(active: Boolean, nm: Double)
+        fun rebuild()
+        fun setHealth(
+            wear: Double,
+            fouling: Double,
+            knocks: Int,
+            knockDamage: Double,
+            overRevDamage: Double,
+            heatDamage: Double,
+        )
+        fun setCylinderHealth(
+            slot: Int,
+            wear: Double,
+            fouling: Double,
+            knocks: Int,
+            knockDamage: Double,
+            overRevDamage: Double,
+            heatDamage: Double,
+        )
+        fun setFocusCylinder(slot: Int)
+        fun setCylinderAngleDegrees(slot: Int, degrees: Float)
+        fun flush()
         fun setPaused(paused: Boolean)
+        fun setAudioEnabled(enabled: Boolean)
         fun setTimeScale(scale: Float)
         fun setCameraPreset(preset: Int)
         fun setPartVisible(part: Int, visible: Boolean)

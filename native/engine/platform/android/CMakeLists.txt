@@ -10,6 +10,7 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../core ${CMAKE_CURRENT_BINARY_D
 
 add_library(engine_renderer SHARED
     engine_renderer.cpp
+    audio_output.cpp
     egl_context.cpp
     jni_bridge.cpp
 )
@@ -24,6 +25,9 @@ target_compile_options(engine_renderer
     PRIVATE
         $<$<CONFIG:Release>:-Ofast>
         $<$<CONFIG:Debug>:-O0>
+        # Control validation (clamped configuration, finite health inputs)
+        # needs IEEE checks even in Release.
+        -fno-fast-math
         -Wall
         -Wextra
         -Werror
@@ -33,6 +37,7 @@ target_compile_options(engine_renderer
 
 find_library(log-lib log)
 find_library(android-lib android)
+find_library(aaudio-lib aaudio)
 find_library(egl-lib EGL)
 find_library(gles-lib GLESv3)
 
@@ -48,6 +53,7 @@ target_link_libraries(engine_renderer
         engine_core
         ${log-lib}
         ${android-lib}
+        ${aaudio-lib}
         ${egl-lib}
         ${gles-lib}
         ${runtime_lib}

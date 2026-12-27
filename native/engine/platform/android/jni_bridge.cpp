@@ -2,8 +2,10 @@
 
 #include <android/native_window_jni.h>
 #include <android/log.h>
+#include <algorithm>
 #include <new>
 #include <cstdint>
+#include <utility>
 
 #include "engine/platform/android/engine_renderer.h"
 
@@ -244,12 +246,24 @@ Java_com_example_cylinderworks_engine_NativeBridge_nativeSetPreferredFps(JNIEnv*
     renderer->SetPreferredFrameRate(fps);
 }
 
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetThermal(
+        JNIEnv*, jobject, jlong handle, jint status, jfloat headroom) {
+    if (auto* renderer = FromHandle(handle)) renderer->SetThermal(status, headroom);
+}
+
 JNIEXPORT jboolean JNICALL
-Java_com_example_cylinderworks_engine_NativeBridge_nativeLoadStaticAssembly(JNIEnv* env, jobject, jlong handle, jobject buffer, jint size) {
+Java_com_example_cylinderworks_engine_NativeBridge_nativeLoadStaticAssembly(JNIEnv* env, jobject, jlong handle, jobject buffer, jint size, jint engineId) {
     auto* renderer = FromHandle(handle);
     if (!renderer || !buffer || size <= 0 || env->GetDirectBufferCapacity(buffer) < size) return JNI_FALSE;
     const void* data = env->GetDirectBufferAddress(buffer);
-    return data && renderer->LoadStaticAssembly(data, size) ? JNI_TRUE : JNI_FALSE;
+    return data && renderer->LoadStaticAssembly(data, size, engineId) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetEngine(JNIEnv*, jobject, jlong handle, jint engineId) {
+    auto* renderer = FromHandle(handle);
+    return renderer && renderer->SetEngine(engineId) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
@@ -272,6 +286,23 @@ Java_com_example_cylinderworks_engine_NativeBridge_nativeClearSurface(JNIEnv* en
 }
 
 JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetIdle(
+        JNIEnv*, jobject, jlong handle, jboolean mechanical, jdouble screw) {
+    if (auto* renderer = FromHandle(handle)) renderer->SetIdle(mechanical == JNI_TRUE, screw);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetAssembled(
+        JNIEnv*, jobject, jlong handle, jboolean assembled) {
+    if (auto* renderer = FromHandle(handle)) renderer->SetAssembled(assembled == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetThrottle(JNIEnv*, jobject, jlong handle, jfloat demand, jint epoch) {
+    if (auto* renderer = FromHandle(handle)) renderer->SetThrottle(demand, epoch);
+}
+
+JNIEXPORT void JNICALL
 Java_com_example_cylinderworks_engine_NativeBridge_nativeSetRpm(JNIEnv*, jobject, jlong handle, jfloat rpm, jboolean activeOnly) {
     if (auto* renderer = FromHandle(handle)) renderer->SetRpm(rpm, activeOnly == JNI_TRUE);
 }
@@ -284,6 +315,77 @@ Java_com_example_cylinderworks_engine_NativeBridge_nativeSetFault(JNIEnv*, jobje
 JNIEXPORT void JNICALL
 Java_com_example_cylinderworks_engine_NativeBridge_nativeResetCold(JNIEnv*, jobject, jlong handle) {
     if (auto* renderer = FromHandle(handle)) renderer->ResetCold();
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetConfig(
+        JNIEnv*, jobject, jlong handle, jdouble bore, jdouble stroke, jdouble rod,
+        jdouble compression, jdouble exhaustTiming, jdouble transferTiming, jdouble reedLift,
+        jint cylinders, jdouble maxMeanPistonSpeed, jdouble pipeLength) {
+    if (auto* renderer = FromHandle(handle)) {
+        renderer->SetConfig(bore, stroke, rod, compression, exhaustTiming, transferTiming,
+                            reedLift, static_cast<int>(cylinders), maxMeanPistonSpeed,
+                            pipeLength);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetTune(
+        JNIEnv*, jobject, jlong handle, jdouble carbMm, jdouble pilotPct, jdouble mainPct,
+        jdouble advanceDeg, jdouble flywheelKg, jdouble reedPct, jdouble coolingPct) {
+    if (auto* renderer = FromHandle(handle)) {
+        renderer->SetTune({carbMm, pilotPct, mainPct, advanceDeg, flywheelKg, reedPct, coolingPct});
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetBrake(JNIEnv*, jobject, jlong handle, jdouble nm) {
+    if (auto* renderer = FromHandle(handle)) renderer->SetBrake(nm);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetPull(
+        JNIEnv*, jobject, jlong handle, jboolean active, jdouble nm) {
+    if (auto* renderer = FromHandle(handle)) renderer->SetPull(active == JNI_TRUE, nm);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeRebuild(JNIEnv*, jobject, jlong handle) {
+    if (auto* renderer = FromHandle(handle)) renderer->Rebuild();
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetHealth(
+        JNIEnv*, jobject, jlong handle, jdouble wear, jdouble fouling, jint knocks,
+        jdouble knockDamage, jdouble overRevDamage, jdouble heatDamage) {
+    if (auto* renderer = FromHandle(handle)) {
+        renderer->SetHealth(wear, fouling, static_cast<int>(knocks), knockDamage,
+                            overRevDamage, heatDamage);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetCylinderHealth(
+        JNIEnv*, jobject, jlong handle, jint slot, jdouble wear, jdouble fouling, jint knocks,
+        jdouble knockDamage, jdouble overRevDamage, jdouble heatDamage) {
+    if (auto* renderer = FromHandle(handle)) {
+        renderer->SetCylinderHealth(static_cast<int>(slot), wear, fouling, static_cast<int>(knocks),
+                                    knockDamage, overRevDamage, heatDamage);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetFocusCylinder(
+        JNIEnv*, jobject, jlong handle, jint slot) {
+    if (auto* renderer = FromHandle(handle)) renderer->SetFocusCylinder(static_cast<int>(slot));
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetCylinderAngleDegrees(
+        JNIEnv*, jobject, jlong handle, jint slot, jfloat degrees) {
+    if (auto* renderer = FromHandle(handle)) {
+        renderer->SetCylinderAngleDegrees(static_cast<int>(slot), degrees);
+    }
 }
 
 JNIEXPORT void JNICALL
@@ -303,6 +405,22 @@ Java_com_example_cylinderworks_engine_NativeBridge_nativeSetPaused(JNIEnv* env, 
         return;
     }
     renderer->SetPaused(paused == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetAudioEnabled(JNIEnv*, jobject, jlong handle, jboolean enabled) {
+    if (auto* renderer = FromHandle(handle)) renderer->SetAudioEnabled(enabled == JNI_TRUE);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeWantsAudio(JNIEnv*, jobject, jlong handle) {
+    auto* renderer = FromHandle(handle);
+    return renderer && renderer->WantsAudio() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetAudioFocused(JNIEnv*, jobject, jlong handle, jboolean focused) {
+    if (auto* renderer = FromHandle(handle)) renderer->SetAudioFocused(focused == JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL
@@ -407,16 +525,48 @@ Java_com_example_cylinderworks_engine_NativeBridge_nativeGetControls(JNIEnv* env
     };
 
     putDouble("timeScale", controls.timeScale);
+    putInt("deviceThermal", controls.deviceThermal);
+    putDouble("thermalHeadroom", controls.thermalHeadroom);
+    putDouble("physicsMs", controls.physicsMs);
+    putDouble("simBacklogMs", controls.simBacklogMs);
+    putDouble("renderScale", controls.renderScale);
+    putDouble("simRate", controls.simRate);
+    putBool("simLimited", controls.simLimited ? JNI_TRUE : JNI_FALSE);
+    putInt("engineId", controls.engineId);
+    putInt("engineAvailable", controls.engineAvailable);
+    putInt("cycleDeg", controls.cycleDeg);
     putInt("cameraPreset", controls.cameraPreset);
     putInt("quality", controls.quality);
     putDouble("rpm", controls.rpm);
+    putBool("mechanicalIdle", telemetry.mechanicalIdle ? JNI_TRUE : JNI_FALSE);
+    putDouble("idleScrew", telemetry.idleScrew);
+    putBool("assembled", controls.assembled ? JNI_TRUE : JNI_FALSE);
     putBool("paused", controls.paused ? JNI_TRUE : JNI_FALSE);
+    putBool("audioEnabled", controls.audioEnabled ? JNI_TRUE : JNI_FALSE);
+    putBool("audioAvailable", controls.audioAvailable ? JNI_TRUE : JNI_FALSE);
     putBool("resolutionScaleLocked", controls.resolutionScaleLocked ? JNI_TRUE : JNI_FALSE);
     putInt("visibleMask", controls.visibleMask);
+    auto putSamples = [&](const char* key, const double* data, jsize count) -> bool {
+        jdoubleArray values = env->NewDoubleArray(count);
+        if (!values) return false;
+        if (count) env->SetDoubleArrayRegion(values, 0, count, data);
+        if (env->ExceptionCheck()) return false;
+        jstring jKey = env->NewStringUTF(key);
+        if (!jKey) return false;
+        env->CallObjectMethod(map, putMethod, jKey, values);
+        env->DeleteLocalRef(jKey);
+        env->DeleteLocalRef(values);
+        return !env->ExceptionCheck();
+    };
+    putInt("partAnchorMask", static_cast<jint>(controls.partAnchorMask));
+    if (!putSamples("partAnchors", controls.partAnchors.data(), 14)) return nullptr;
     putDouble("angleDeg", controls.angleDeg);
     putDouble("offsetX", controls.offsetX);
     putDouble("offsetZ", controls.offsetZ);
     putDouble("actualRpm", controls.actualRpm);
+    putDouble("throttleOpening", telemetry.throttleOpening);
+    putDouble("throttleDemand", telemetry.throttleDemand);
+    putInt("throttleEpoch", controls.throttleEpoch);
     putInt("state", controls.state);
     putDouble("busVolts", telemetry.busVolts);
     putDouble("currentAmps", telemetry.currentAmps);
@@ -425,20 +575,135 @@ Java_com_example_cylinderworks_engine_NativeBridge_nativeGetControls(JNIEnv* env
     putDouble("volumeCc", telemetry.volumeCc);
     putDouble("intakeMm", telemetry.intakeMm);
     putDouble("exhaustMm", telemetry.exhaustMm);
+    putDouble("boreMm", telemetry.boreMm);
+    putDouble("strokeMm", telemetry.strokeMm);
+    putDouble("rodMm", telemetry.rodMm);
+    putDouble("compression", telemetry.compression);
+    putDouble("trappedCompression", telemetry.trappedCompression);
+    putDouble("minIdle", telemetry.minIdle);
+    putDouble("maxIdle", telemetry.maxIdle);
+    putDouble("caseBar", telemetry.caseBar);
+    putDouble("caseCc", telemetry.caseCc);
+    putDouble("reedMm", telemetry.reedMm);
+    putDouble("reedFlow", telemetry.reedFlow);
+    putDouble("transferFlow", telemetry.transferFlow);
+    putDouble("intakeFlow", telemetry.intakeFlow);
+    putDouble("exhaustFlow", telemetry.exhaustFlow);
+    putDouble("transferAreaMm2", telemetry.transferAreaMm2);
+    putDouble("exhaustAreaMm2", telemetry.exhaustAreaMm2);
+    putDouble("exhaustTiming", telemetry.exhaustTiming);
+    putDouble("transferTiming", telemetry.transferTiming);
+    putDouble("reedLiftMax", telemetry.reedLiftMax);
+    putBool("configCustom", telemetry.configCustom ? JNI_TRUE : JNI_FALSE);
+    putDouble("configBore", controls.config.bore);
+    putDouble("configStroke", controls.config.stroke);
+    putDouble("configRod", controls.config.rod);
+    putDouble("configCompression", controls.config.compression);
+    putDouble("configExhaustTiming", controls.config.exhaustTiming);
+    putDouble("configTransferTiming", controls.config.transferTiming);
+    putDouble("configReedLift", controls.config.reedLift);
+    putDouble("configMaxMeanPistonSpeed", controls.config.maxMeanPistonSpeed);
+    putDouble("configPipeLength", controls.config.pipeLength);
+    putBool("configStock", controls.config.IsStock() ? JNI_TRUE : JNI_FALSE);
+    putInt("configCylinders", controls.config.cylinders);
+    putDouble("maxMeanPistonSpeed", telemetry.maxMeanPistonSpeed);
+    putDouble("revLimitRpm", telemetry.revLimitRpm);
+    putDouble("pipeLengthMm", telemetry.pipeLengthMm);
+    putDouble("pipePeakRpm", telemetry.pipePeakRpm);
+    putDouble("pipeBar", telemetry.pipeBar);
+    putDouble("returnPulseBar", telemetry.returnPulseBar);
+    putDouble("deliveryRatio", telemetry.deliveryRatio);
+    putDouble("trappingPct", telemetry.trappingPct);
+    putInt("cylinders", controls.cylinders);
+    putInt("focusCylinder", controls.focusCylinder);
+    putDouble("focusedAngleDeg", controls.focusedAngleDeg);
+    putDouble("totalDisplacementCc", controls.totalDisplacementCc);
+    putDouble("headTempK", telemetry.headTempK);
+    putDouble("wear", telemetry.wear);
+    putDouble("fouling", telemetry.fouling);
+    putDouble("knockDamage", telemetry.knockDamage);
+    putDouble("overRevDamage", telemetry.overRevDamage);
+    putDouble("heatDamage", telemetry.heatDamage);
+    putInt("knocks", telemetry.knocks);
     putBool("traceReady", telemetry.traceReady ? JNI_TRUE : JNI_FALSE);
+    if (controls.engineId == 1) {
+        const int count = std::clamp(controls.cylinders, 1, engine::ColdStart::kMaxCylinders);
+        double angles[engine::ColdStart::kMaxCylinders], pressure[engine::ColdStart::kMaxCylinders];
+        double caseBar[engine::ColdStart::kMaxCylinders], temperature[engine::ColdStart::kMaxCylinders];
+        double volume[engine::ColdStart::kMaxCylinders], caseCc[engine::ColdStart::kMaxCylinders];
+        double reedMm[engine::ColdStart::kMaxCylinders], reedFlow[engine::ColdStart::kMaxCylinders];
+        double transferFlow[engine::ColdStart::kMaxCylinders], exhaustFlow[engine::ColdStart::kMaxCylinders];
+        double spark[engine::ColdStart::kMaxCylinders], burn[engine::ColdStart::kMaxCylinders];
+        double wear[engine::ColdStart::kMaxCylinders], fouling[engine::ColdStart::kMaxCylinders];
+        double knock[engine::ColdStart::kMaxCylinders], overRev[engine::ColdStart::kMaxCylinders];
+        double heat[engine::ColdStart::kMaxCylinders], knocks[engine::ColdStart::kMaxCylinders];
+        for (int i = 0; i < count; ++i) {
+            const auto& d = controls.cylinderDisplay[i];
+            const auto& h = controls.cylinderHealth[i];
+            angles[i] = d.angleDeg;
+            pressure[i] = d.pressureBar;
+            caseBar[i] = d.caseBar;
+            temperature[i] = d.temperatureK;
+            volume[i] = d.volumeCc;
+            caseCc[i] = d.caseCc;
+            reedMm[i] = d.reedMm;
+            reedFlow[i] = d.reedFlow;
+            transferFlow[i] = d.transferFlow;
+            exhaustFlow[i] = d.exhaustFlow;
+            spark[i] = d.spark;
+            burn[i] = d.burn;
+            wear[i] = h.wear;
+            fouling[i] = h.fouling;
+            knock[i] = h.knockDamage;
+            overRev[i] = h.overRevDamage;
+            heat[i] = h.heatDamage;
+            knocks[i] = static_cast<double>(h.knocks);
+        }
+        const std::pair<const char*, const double*> lists[] = {
+            {"cylinderAngles", angles}, {"cylinderPressureBar", pressure},
+            {"cylinderCaseBar", caseBar}, {"cylinderTemperatureK", temperature},
+            {"cylinderVolumeCc", volume}, {"cylinderCaseCc", caseCc},
+            {"cylinderReedMm", reedMm}, {"cylinderReedFlow", reedFlow},
+            {"cylinderTransferFlow", transferFlow}, {"cylinderExhaustFlow", exhaustFlow},
+            {"cylinderSpark", spark}, {"cylinderBurn", burn},
+            {"cylinderWear", wear}, {"cylinderFouling", fouling},
+            {"cylinderKnockDamage", knock}, {"cylinderOverRevDamage", overRev},
+            {"cylinderHeatDamage", heat}, {"cylinderKnocks", knocks},
+        };
+        for (const auto& list : lists) {
+            if (!putSamples(list.first, list.second, count)) return nullptr;
+        }
+    }
+    const auto& tune = controls.tune;
+    putDouble("carbMm", tune.carbMm);
+    putDouble("pilotPct", tune.pilotPct);
+    putDouble("mainPct", tune.mainPct);
+    putDouble("advanceDeg", tune.advanceDeg);
+    putDouble("flywheelKg", tune.flywheelKg);
+    putDouble("reedPct", tune.reedPct);
+    putDouble("coolingPct", tune.coolingPct);
+    putDouble("brakeNm", telemetry.brakeNm);
+    putDouble("torqueNm", telemetry.torqueNm);
+    putDouble("powerKw", telemetry.powerKw);
+    putDouble("bmepBar", telemetry.bmepBar);
+    putDouble("fuelGph", telemetry.fuelGph);
+    putDouble("vePct", telemetry.vePct);
+    putDouble("egtK", telemetry.egtK);
+    putDouble("lambda", telemetry.lambda);
+    putDouble("brakeKw", telemetry.brakeKw);
+    putBool("dynoReady", telemetry.dynoReady ? JNI_TRUE : JNI_FALSE);
+    putDouble("maxBrakeNm", controls.brakeLimit);
+    const auto& pull = controls.pull;
+    putInt("pullStatus", pull.status);
+    putDouble("pullElapsed", pull.elapsed);
+    putDouble("pullBrakeNm", pull.brakeNm);
+    const int rows = std::clamp(pull.count, 0, static_cast<int>(pull.samples.size() / 7));
+    if (!putSamples("pullSamples", pull.samples.data(), rows * 7)) return nullptr;
     if (telemetry.traceReady) {
-        const auto& trace = telemetry.pressureTrace;
-        const auto count = static_cast<jsize>(trace.size());
-        jdoubleArray values = env->NewDoubleArray(count);
-        if (!values) return nullptr;
-        env->SetDoubleArrayRegion(values, 0, count, trace.data());
-        if (env->ExceptionCheck()) return nullptr;
-        jstring key = env->NewStringUTF("pressureTrace");
-        if (!key) return nullptr;
-        env->CallObjectMethod(map, putMethod, key, values);
-        env->DeleteLocalRef(key);
-        env->DeleteLocalRef(values);
-        if (env->ExceptionCheck()) return nullptr;
+        const jsize count = controls.cycleDeg == 360 ? 73 : 145;
+        if (!putSamples("pressureTrace", telemetry.pressureTrace.data(), count)) return nullptr;
+        if (controls.engineId == 1 &&
+            !putSamples("caseTrace", controls.caseTrace.data(), 73)) return nullptr;
     }
     putDouble("meanRpm", telemetry.meanRpm);
     putDouble("peakBar", telemetry.peakBar);
@@ -535,6 +800,11 @@ void engine_renderer_stop(int64_t handle) {
     renderer->Stop();
 }
 
+int engine_renderer_set_engine(int64_t handle, int engineId) {
+    auto* renderer = FromPointer(handle);
+    return renderer && renderer->SetEngine(engineId) ? 1 : 0;
+}
+
 void engine_renderer_set_rpm(int64_t handle, float rpm) {
     auto* renderer = FromPointer(handle);
     if (!renderer) {
@@ -620,6 +890,62 @@ void engine_renderer_set_plane_offset(int64_t handle, float x, float z) {
         return;
     }
     renderer->SetPlaneOffset(x, z);
+}
+
+void engine_renderer_set_config(int64_t handle, double bore, double stroke, double rod,
+                                double compression, double exhaustTiming,
+                                double transferTiming, double reedLift, int cylinders,
+                                double maxMeanPistonSpeed, double pipeLength) {
+    auto* renderer = FromPointer(handle);
+    if (!renderer) {
+        return;
+    }
+    renderer->SetConfig(bore, stroke, rod, compression, exhaustTiming, transferTiming,
+                        reedLift, cylinders, maxMeanPistonSpeed, pipeLength);
+}
+
+void engine_renderer_set_focus_cylinder(int64_t handle, int slot) {
+    auto* renderer = FromPointer(handle);
+    if (!renderer) {
+        return;
+    }
+    renderer->SetFocusCylinder(slot);
+}
+
+void engine_renderer_set_cylinder_angle_degrees(int64_t handle, int slot, float degrees) {
+    auto* renderer = FromPointer(handle);
+    if (!renderer) {
+        return;
+    }
+    renderer->SetCylinderAngleDegrees(slot, degrees);
+}
+
+void engine_renderer_rebuild(int64_t handle) {
+    auto* renderer = FromPointer(handle);
+    if (!renderer) {
+        return;
+    }
+    renderer->Rebuild();
+}
+
+void engine_renderer_set_health(int64_t handle, double wear, double fouling, int knocks,
+                                double knockDamage, double overRevDamage, double heatDamage) {
+    auto* renderer = FromPointer(handle);
+    if (!renderer) {
+        return;
+    }
+    renderer->SetHealth(wear, fouling, knocks, knockDamage, overRevDamage, heatDamage);
+}
+
+void engine_renderer_set_cylinder_health(int64_t handle, int slot, double wear,
+                                         double fouling, int knocks, double knockDamage,
+                                         double overRevDamage, double heatDamage) {
+    auto* renderer = FromPointer(handle);
+    if (!renderer) {
+        return;
+    }
+    renderer->SetCylinderHealth(slot, wear, fouling, knocks, knockDamage,
+                                overRevDamage, heatDamage);
 }
 
 }  // extern "C"

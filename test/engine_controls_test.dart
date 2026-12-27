@@ -4,6 +4,18 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('audio support is optional and each missing flag defaults to true', () {
+    final muted = EngineControlsState.fromMap({'audioEnabled': false});
+    expect(muted.audioSupported, isTrue);
+    expect(muted.audioEnabled, isFalse);
+    expect(muted.audioAvailable, isTrue);
+    final unavailable = EngineControlsState.fromMap({'audioAvailable': false});
+    expect(unavailable.audioSupported, isTrue);
+    expect(unavailable.audioEnabled, isTrue);
+    expect(unavailable.audioAvailable, isFalse);
+    expect(EngineControlsState.fromMap({'rpm': 0}).audioSupported, isFalse);
+  });
+
   testWidgets('Phone dock starts at 1200, previews, cuts and selects a fault', (
     tester,
   ) async {
@@ -37,18 +49,27 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Stopped'), findsOneWidget);
+    // This host reports neither audio flag.
+    expect(find.byType(IconButton), findsNothing);
     await tester.tap(find.text('Start'));
     await tester.pumpAndSettle();
     expect(snapshot['rpm'], 1200);
     expect(find.text('Cranking'), findsOneWidget);
     await tester.tap(find.text('Pause'));
     await tester.pumpAndSettle();
+    expect(find.text('Pose only'), findsOneWidget);
+    await tester.tap(find.text('Explore'));
+    await tester.pumpAndSettle();
     expect(find.text('Pose'), findsOneWidget);
-    expect(tester.widget<Slider>(find.byType(Slider).last).max, 720);
+    expect(tester.widget<Slider>(find.byKey(const Key('pose'))).max, 720);
     await tester.tap(find.text('Stop'));
     await tester.pumpAndSettle();
     expect(snapshot['rpm'], 0);
     expect(snapshot['paused'], false);
+    await tester.tap(find.text('Test'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('test-faults')));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Fault: Healthy'));
     await tester.tap(find.text('Fault: Healthy'));
     await tester.pumpAndSettle();

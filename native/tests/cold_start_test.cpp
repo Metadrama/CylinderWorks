@@ -1,4 +1,4 @@
-// From project root: g++ -std=c++17 -O3 native/tests/cold_start_test.cpp native/engine/core/cold_start.cpp -o /tmp/cw-test && /tmp/cw-test
+// From project root: g++ -std=c++17 -O3 -Inative native/tests/cold_start_test.cpp native/engine/core/cold_start.cpp -o /tmp/cw-test && /tmp/cw-test
 #include "../engine/core/cold_start.h"
 #include <algorithm>
 #include <cassert>
@@ -105,7 +105,10 @@ static void run(ColdStart& sim, int seconds, int fps = 60) {
         const auto t = sim.Telemetry();
         assert(sim.Angle() >= 0 && sim.Angle() < 4 * std::acos(-1.0));
         assert(t.pressureBar > 0 && t.pressureBar < 150);
-        assert(sim.ActualRpm() >= 0 && sim.ActualRpm() < 4000);
+        // A coasting shaft may rebound backwards against compression; powered
+        // states remain forward-only.
+        if (sim.State() != RunState::Coasting) assert(sim.ActualRpm() >= 0);
+        assert(sim.ActualRpm() > -4000 && sim.ActualRpm() < 4000);
     }
 }
 
@@ -170,6 +173,82 @@ static void idleAndStop() {
     assert(s.State() == RunState::Running);
 }
 
+static void mechanicalIdle(int id) {
+    ColdStart s(id);
+    assert(!s.Telemetry().mechanicalIdle && s.Telemetry().idleScrew == .5);
+    s.SetIdle(true, 2);
+    assert(s.Telemetry().idleScrew == 1);
+    s.SetIdle(true, .4);
+    s.ResetCold();
+    assert(s.Telemetry().mechanicalIdle && s.Telemetry().idleScrew == .4);
+    s.SetIdle(true, NAN);
+    assert(s.Telemetry().idleScrew == .5 && s.State() == RunState::Stopped);
+    s.SetRpm(3000);
+    run(s, 6);
+    const auto nominal = s.Telemetry();
+    // A fixed two-stroke idle screw holds less speed as the chamber and pipe
+    // warm up (leaner trapping and stronger wave scavenging), so the nominal
+    // 1,200 rpm pierces a realistic warm-up drift that the four-stroke map
+    // does not have.
+    const double nominalTol = id ? 100.0 : 30.0;
+    double low = s.ActualRpm(), high = low;
+    for (int i = 0; i < 6000; ++i) {
+        s.Advance(.0005);
+        const auto t = s.Telemetry();
+        assert(s.State() == RunState::Running && !t.currentAmps && !t.reason);
+        assert(!t.throttleDemand && !t.throttleOpening && t.misses == nominal.misses);
+        assert(std::abs(t.meanRpm - 1200) < nominalTol);
+        low = std::min(low, s.ActualRpm());
+        high = std::max(high, s.ActualRpm());
+    }
+    assert(low > 950 && high < 1400 && high - low > 50); // real compression ripple
+    assert(s.Telemetry().fires > nominal.fires + 20);
+    std::printf("%dT mechanical idle: mean %.1f, instantaneous %.1f–%.1f rpm\n",
+                id ? 2 : 4, nominal.meanRpm, low, high);
+
+    double previous = 0;
+    for (double screw : {.4, .5, .7, 1.}) {
+        const double speed = s.Omega();
+        s.SetIdle(true, screw);
+        assert(s.Omega() == speed && !s.Telemetry().currentAmps);
+        run(s, 7);
+        const auto t = s.Telemetry();
+        assert(s.State() == RunState::Running && t.meanRpm > previous + 100);
+        assert(t.idleScrew == screw && !t.throttleDemand && !t.throttleOpening);
+        previous = t.meanRpm;
+    }
+    // Changing modes while running must engage/disengage the lab controller.
+    s.SetIdle(false, .5);
+    run(s, 12);
+    assert(std::abs(s.Telemetry().meanRpm - 3000) < 60);
+    const double warmTol = id ? 180.0 : 30.0;
+    s.SetIdle(true, .5);
+    run(s, 8);
+    assert(std::abs(s.Telemetry().meanRpm - 1200) < warmTol);
+
+    const double speed = s.Omega();
+    s.SetIdle(true, -1);
+    assert(s.Omega() == speed && s.Telemetry().idleScrew == 0);
+    s.Advance(.05);
+    assert(s.State() == RunState::Running && s.Omega() > 0);
+    run(s, 5);
+    assert(s.State() == RunState::Failed && s.Telemetry().reason == 10);
+    assert(!s.Omega() && !s.Target() && !s.Telemetry().currentAmps);
+    const double stalledAngle = s.Angle();
+    s.SetIdle(true, .5);
+    run(s, 1);
+    assert(s.State() == RunState::Failed && s.Angle() == stalledAngle && !s.Omega());
+    s.SetRpm(900);
+    assert(s.State() == RunState::Cranking && !s.Omega() && !s.Telemetry().reason);
+    const double restartTol = id ? 180.0 : 30.0;
+    run(s, 7);
+    assert(s.State() == RunState::Running && std::abs(s.Telemetry().meanRpm - 1200) < restartTol);
+    s.SetRpm(0);
+    assert(s.State() == RunState::Coasting && s.Omega() > 0);
+    run(s, 4);
+    assert(s.State() == RunState::Stopped && !s.Telemetry().reason && !s.Omega());
+}
+
 static void faults() {
     for (int fault : {1, 2, 3}) {
         ColdStart s;
@@ -214,8 +293,86 @@ static void faults() {
     assert(s.State() == RunState::Stopped && !s.Telemetry().fires);
 }
 
+static void passiveCoast(int id) {
+    ColdStart base(id);
+    base.SetRpm(2100);
+    run(base, 10);
+    assert(base.State() == RunState::Running);
+    // Cut on an unfired induction stroke, with no remaining chemical release.
+    for (int i = 0; i < 400 && (base.Angle() < 165*deg || base.Angle() > 195*deg); ++i)
+        base.Advance(.0005);
+    const auto start = base.Telemetry();
+    assert(!start.burn && !start.spark);
+    base.SetRpm(0);
+    auto s = base;
+    bool reversed = false;
+    double travel = 0, work = 0, peak = 0;
+    for (int i = 0; i < 12000 && s.State() == RunState::Coasting; ++i) {
+        const double a = s.Angle(), speed = s.Omega();
+        const auto prev = s.Telemetry();
+        s.Advance(.0005);
+        const auto t = s.Telemetry();
+        assert(!t.currentAmps && !t.burn && !t.spark && !t.burnProgress);
+        assert(t.fires == start.fires && t.misses == start.misses && !t.dynoReady);
+        assert(s.Angle() >= 0 && s.Angle() < (id ? 360 : 720)*deg);
+        if (s.Omega() >= 0 && speed >= 0) continue;
+        // Independently integrate net pressure work (bar * cc = .1 J).
+        // A pressure rebound can increase kinetic energy, but cannot supply
+        // more than the gas released, even while the crank turns backwards.
+        const double da = std::remainder(s.Angle()-a, (id ? 360 : 720)*deg);
+        assert(da < 0 && s.Omega() <= 0);
+        travel -= da;
+        work += .05 * (prev.pressureBar-prev.caseBar+t.pressureBar-t.caseBar) *
+                      (t.volumeCc-prev.volumeCc);
+        const double kinetic = .5*s.inertia*s.Omega()*s.Omega();
+        assert(kinetic + s.dryFriction*travel <= work + .002);
+        peak = std::max(peak, kinetic);
+        if (!reversed) {
+            assert(speed == 0 && prev.pressureBar > prev.caseBar);
+            auto restart = s;
+            restart.SetRpm(1200);
+            assert(restart.State() == RunState::Cranking && restart.Angle() == s.Angle());
+            run(restart, 5);
+            assert(restart.State() == RunState::Running);
+            s.SetRpm(0); // repeated stop requests must not pin a reversing shaft
+            reversed = true;
+        }
+    }
+    assert(reversed && travel > 5*deg && travel < 180*deg && peak > .1 && peak < 25);
+    assert(s.State() == RunState::Stopped && !s.Omega());
+    const auto settled = s.Telemetry();
+    const double rest = s.Angle();
+    run(s, 20);
+    assert(s.State() == RunState::Stopped && s.Angle() == rest && !s.Omega());
+    assert(s.Telemetry().pressureBar == settled.pressureBar);
+    // No bench drag: seal friction and gas losses still lead to true rest,
+    // not an indefinitely creeping crank close to a pressure equilibrium.
+    ColdStart light(id);
+    light.SetRpm(3000);
+    run(light, 10);
+    for (int phase = 0; phase < 10; ++phase) {
+        light.Advance(.002);
+        auto free = light;
+        free.dryFriction = free.viscousFriction = 0;
+        free.SetRpm(0);
+        for (int i = 0; i < 400 && free.State() == RunState::Coasting; ++i) free.Advance(.05);
+        assert(free.State() == RunState::Stopped && !free.Omega());
+    }
+    for (double brake : {0., 16.}) {
+        auto other = base;
+        other.SetBrake(brake);
+        for (int i = 0; i < 120; ++i) other.Advance(.05);
+        assert(other.State() == RunState::Stopped && !other.Omega());
+        if (!brake) assert(other.Angle() == rest);
+    }
+}
+
 int main() {
-    static_assert(sizeof(ColdStart) < 3072); // includes two 145-double trace buffers
+    // Fixed storage for up to five inline cylinders (each with its own trace
+    // buffers and telemetry) plus the existing four-stroke state; no per-tick heap.
+    // Each two-stroke cylinder owns a 96-cell exhaust pipe, so five cylinders
+    // plus the four-stroke state remain well within 64 KiB of fixed storage.
+    static_assert(sizeof(ColdStart) < 64 * 1024);
     static_assert(ColdStart::kRadius == 0.04 && ColdStart::kRod == 0.1204);
     const double pi = std::acos(-1.0);
     assert(std::abs(ColdStart::Volume(0) * 1e6 - 30.15929) < 0.001);
@@ -228,7 +385,9 @@ int main() {
     liftLaw();
     cycleTelemetry();
     idleAndStop();
+    for (int id : {0, 1}) passiveCoast(id);
     faults();
+    for (int id : {0, 1}) mechanicalIdle(id);
     for (int target : {900, 1200, 1800, 2400, 3000}) {
         ColdStart a, b;
         a.SetRpm(target);

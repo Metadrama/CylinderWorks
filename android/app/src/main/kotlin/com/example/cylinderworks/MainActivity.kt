@@ -1,19 +1,50 @@
 package com.example.cylinderworks
 
 import android.os.Build
+import android.view.KeyEvent
+import android.view.MotionEvent
 import com.example.cylinderworks.engine.EngineDiagnosticsRegistry
 import com.example.cylinderworks.engine.EngineRendererViewFactory
+import com.example.cylinderworks.engine.EngineTune
+import com.example.cylinderworks.engine.WorkshopStore
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+	private var gamepad: GamepadInput? = null
+
+	override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
+		(hasWindowFocus() && gamepad?.motion(event) == true) || super.dispatchGenericMotionEvent(event)
+
+	override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+		(hasWindowFocus() && gamepad?.key(event) == true) || super.dispatchKeyEvent(event)
+
+	override fun onWindowFocusChanged(hasFocus: Boolean) {
+		if (!hasFocus) gamepad?.cancel()
+		super.onWindowFocusChanged(hasFocus)
+	}
+
+	override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+		gamepad?.dispose()
+		gamepad = null
+		super.cleanUpFlutterEngine(flutterEngine)
+	}
+
+	override fun onPause() {
+		gamepad?.cancel()
+		val controller = com.example.cylinderworks.engine.EngineControlRegistry.current()
+		controller?.setThrottle(0f, -1)
+		controller?.flush()
+		super.onPause()
+	}
+
 	override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
 		super.configureFlutterEngine(flutterEngine)
 		flutterEngine
 			.platformViewsController
 			.registry
-			.registerViewFactory("engine/renderer", EngineRendererViewFactory())
+			.registerViewFactory("engine/renderer", EngineRendererViewFactory(lifecycle))
 
 		MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "engine/diagnostics")
 			.setMethodCallHandler { call, result ->
@@ -34,14 +65,67 @@ class MainActivity : FlutterActivity() {
 				}
 			}
 
+		gamepad = GamepadInput(this, flutterEngine.dartExecutor.binaryMessenger)
+		val workshop = WorkshopStore(getSharedPreferences("workshop", MODE_PRIVATE))
 		MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "engine/controls")
 			.setMethodCallHandler { call, result ->
+				// Workshop data is available before the platform view attaches.
+				when (call.method) {
+					"getWorkshop" -> {
+						workshop.get { result.success(it) }
+						return@setMethodCallHandler
+					}
+					"saveWorkshop" -> {
+						val data = (call.arguments as? Map<*, *>)?.get("data") as? String
+						workshop.save(data) { result.success(it) }
+						return@setMethodCallHandler
+					}
+				}
 				val controller = com.example.cylinderworks.engine.EngineControlRegistry.current()
 				if (controller == null) {
 					result.success(null)
 					return@setMethodCallHandler
 				}
+				if (call.method == "setThrottle" || call.method == "setBrake") {
+					val args = call.arguments as? Map<*, *>
+					val throttle = call.method == "setThrottle"
+					if (args != null && args.containsKey("generation")) {
+						gamepad?.pedal(throttle, args, lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED)
+						result.success(null)
+						return@setMethodCallHandler
+					}
+					gamepad?.beforeTouch(throttle)
+				} else if (call.method == "setPaused" && call.argument<Boolean>("paused") == true) {
+					// Release while the core still accepts brake changes.
+					gamepad?.cancel()
+				}
 				when (call.method) {
+					"setEngine" -> {
+						controller.setEngine((call.argument<Number>("engineId") ?: 0).toInt())
+						result.success(controller.controls())
+					}
+					"setIdle" -> {
+						val mechanical = call.argument<Boolean>("mechanical")
+						val screw = call.argument<Number>("screw")?.toDouble()
+						if (mechanical == null || screw == null || screw !in 0.0..1.0) {
+							result.error("invalid_argument", "Expected mechanical mode and screw in 0..1", null)
+						} else {
+							controller.setIdle(mechanical, screw)
+							result.success(controller.controls())
+						}
+					}
+					"setAssembled" -> {
+						call.argument<Boolean>("assembled")?.let { controller.setAssembled(it) }
+						result.success(controller.controls())
+					}
+					"setThrottle" -> {
+						val demand = (call.argument<Number>("demand") ?: 0).toFloat()
+						val epoch = (call.argument<Number>("epoch") ?: -1).toInt()
+						if (demand <= 0f || lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED) {
+							controller.setThrottle(demand, epoch)
+						}
+						result.success(null) // snapshots stay on the telemetry clock
+					}
 					"setRpm" -> {
 						val rpm = (call.argument<Number>("rpm") ?: 0).toFloat()
 						controller.setRpm(rpm, call.argument<Boolean>("activeOnly") ?: false)
@@ -55,10 +139,123 @@ class MainActivity : FlutterActivity() {
 						controller.resetCold()
 						result.success(controller.controls())
 					}
+					"setConfig" -> {
+						val keys = listOf(
+							"bore", "stroke", "rod", "compression",
+							"exhaustTiming", "transferTiming", "reedLift"
+						)
+						val values = keys.map {
+							call.argument<Number>(it)?.toDouble()?.takeIf { value -> value.isFinite() }
+						}
+						if (values.any { it == null }) {
+							result.error(
+								"invalid_argument",
+								"Expected finite bore, stroke, rod, compression, exhaustTiming, transferTiming and reedLift",
+								null
+							)
+						} else {
+							val v = values.map { it!! }
+							val cylinders = (call.argument<Number>("cylinders") ?: 1).toInt()
+							val mps = call.argument<Number>("maxMeanPistonSpeed")
+								?.toDouble()?.takeIf { it.isFinite() } ?: 21.0
+							val pipe = call.argument<Number>("pipeLength")
+								?.toDouble()?.takeIf { it.isFinite() } ?: 0.0
+							controller.setConfig(
+								v[0], v[1], v[2], v[3], v[4], v[5], v[6], cylinders, mps, pipe,
+							)
+							result.success(controller.controls())
+						}
+					}
+					"setTune" -> {
+						val tune = EngineTune.fromMap(call.arguments as? Map<*, *>)
+						if (tune == null) {
+							result.error("invalid_argument", "Expected seven finite tune values", null)
+						} else {
+							result.success(controller.setTune(tune))
+						}
+					}
+					"setBrake", "setPull" -> {
+						val args = call.arguments as? Map<*, *>
+						val nm = (args?.get("nm") as? Number)?.toDouble()
+						val active = args?.get("active") as? Boolean
+						if (nm == null || !nm.isFinite()) {
+							result.error("invalid_argument", "Expected finite nm", null)
+						} else if (call.method == "setBrake") {
+							controller.setBrake(nm)
+							result.success(controller.controls())
+						} else if (active != null) {
+							controller.setPull(active, nm)
+							result.success(controller.controls())
+						} else {
+							result.error("invalid_argument", "Expected boolean active", null)
+						}
+					}
+					"rebuild" -> {
+						controller.rebuild()
+						result.success(controller.controls())
+					}
+					"setHealth" -> {
+						val wear = call.argument<Number>("wear")?.toDouble()
+						val fouling = call.argument<Number>("fouling")?.toDouble()
+						val knocks = call.argument<Number>("knocks")?.toInt()
+						val knockDamage = call.argument<Number>("knockDamage")?.toDouble()
+						val overRevDamage = call.argument<Number>("overRevDamage")?.toDouble()
+						val heatDamage = call.argument<Number>("heatDamage")?.toDouble()
+						if (wear == null || fouling == null || knocks == null || knockDamage == null ||
+							overRevDamage == null || heatDamage == null ||
+							!wear.isFinite() || !fouling.isFinite() || !knockDamage.isFinite() ||
+							!overRevDamage.isFinite() || !heatDamage.isFinite()) {
+							result.error("invalid_argument", "Expected finite health measurements", null)
+						} else {
+							controller.setHealth(
+								wear, fouling, knocks, knockDamage, overRevDamage, heatDamage
+							)
+							result.success(controller.controls())
+						}
+					}
+					"setCylinderHealth" -> {
+						val slot = (call.argument<Number>("slot") ?: 0).toInt()
+						val wear = call.argument<Number>("wear")?.toDouble()
+						val fouling = call.argument<Number>("fouling")?.toDouble()
+						val knocks = call.argument<Number>("knocks")?.toInt()
+						val knockDamage = call.argument<Number>("knockDamage")?.toDouble()
+						val overRevDamage = call.argument<Number>("overRevDamage")?.toDouble()
+						val heatDamage = call.argument<Number>("heatDamage")?.toDouble()
+						if (wear == null || fouling == null || knocks == null || knockDamage == null ||
+							overRevDamage == null || heatDamage == null ||
+							!wear.isFinite() || !fouling.isFinite() || !knockDamage.isFinite() ||
+							!overRevDamage.isFinite() || !heatDamage.isFinite()) {
+							result.error("invalid_argument", "Expected finite health measurements", null)
+						} else {
+							controller.setCylinderHealth(
+								slot, wear, fouling, knocks, knockDamage, overRevDamage, heatDamage
+							)
+							result.success(controller.controls())
+						}
+					}
+					"setFocusCylinder" -> {
+						controller.setFocusCylinder((call.argument<Number>("slot") ?: 0).toInt())
+						result.success(controller.controls())
+					}
+					"setCylinderAngleDegrees" -> {
+						val slot = (call.argument<Number>("slot") ?: 0).toInt()
+						val degrees = (call.argument<Number>("degrees") ?: 0).toFloat()
+						controller.setCylinderAngleDegrees(slot, degrees)
+						result.success(controller.controls())
+					}
 					"setPaused" -> {
 						val paused = call.argument<Boolean>("paused") ?: false
 						controller.setPaused(paused)
 						result.success(controller.controls())
+					}
+					"setAudioEnabled" -> {
+						val enabled = call.argument<Boolean>("enabled")
+						if (enabled == null) {
+							result.error("invalid_argument", "enabled is required", null)
+						} else {
+							controller.setAudioEnabled(enabled)
+							result.success(controller.controls())
+						}
 					}
 					"setTimeScale" -> {
 						controller.setTimeScale((call.argument<Number>("scale") ?: 1.0).toFloat())

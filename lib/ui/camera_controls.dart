@@ -1,72 +1,73 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'instruments.dart';
 import 'interaction_mode.dart';
 
-const _kControlsChannel = MethodChannel('engine/controls');
+const _controls = MethodChannel('engine/controls');
 
-/// Visible camera buttons: zoom in / out, reset view, and the assembly-move
-/// toggle. Also documents the touch gestures so the viewport reads as interactive.
+/// Turn the entire tool strip sideways in a shallow viewport. No scrolling
+/// or overlapping hit areas between the camera and the console.
 class CameraControls extends StatelessWidget {
   const CameraControls({super.key, this.compact = false});
 
-  /// Phone layout: slightly smaller targets so the column fits above the dock.
   final bool compact;
 
   static Future<void> _send(String method, [Map<String, Object?>? args]) async {
     try {
-      await _kControlsChannel.invokeMethod(method, args ?? const {});
+      await _controls.invokeMethod(method, args ?? const {});
     } on MissingPluginException {
       // Not on Android / channel not ready.
-    } catch (_) {}
+    } on PlatformException {
+      // The renderer may be detaching.
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final gap = compact ? 8.0 : 10.0;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _roundButton(Icons.add, 'Zoom in', () => _send('zoom', {'delta': 0.55})),
-        SizedBox(height: gap),
-        _roundButton(Icons.remove, 'Zoom out', () => _send('zoom', {'delta': -0.55})),
-        SizedBox(height: gap),
-        _roundButton(Icons.center_focus_strong, 'Reset view', () => _send('resetCamera')),
-        SizedBox(height: gap),
-        ValueListenableBuilder<bool>(
-          valueListenable: assemblyMoveMode,
-          builder: (context, moving, _) => _roundButton(
-            Icons.open_with,
-            moving ? 'Move mode on' : 'Move assembly',
-            () {
-              final next = !moving;
-              assemblyMoveMode.value = next;
-              _send('setMoveMode', {'on': next});
-            },
-            active: moving,
+    return Material(
+      color: const Color(0xd9191b1c),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.all(Radius.circular(3)),
+        side: BorderSide(color: Colors.white12),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Flex(
+        direction: compact ? Axis.horizontal : Axis.vertical,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _tool(Icons.add, 'Zoom in', () => _send('zoom', {'delta': 0.55})),
+          _tool(Icons.remove, 'Zoom out', () => _send('zoom', {'delta': -0.55})),
+          _tool(Icons.center_focus_strong, 'Reset view', () => _send('resetCamera')),
+          ValueListenableBuilder<bool>(
+            valueListenable: assemblyMoveMode,
+            builder: (context, moving, _) => _tool(
+              Icons.open_with,
+              moving ? 'Move mode on' : 'Move assembly',
+              () {
+                assemblyMoveMode.value = !moving;
+                _send('setMoveMode', {'on': !moving});
+              },
+              active: moving,
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
-  Widget _roundButton(IconData icon, String tooltip, VoidCallback onTap, {bool active = false}) {
-    final size = compact ? 40.0 : 44.0;
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(size / 2),
-        onTap: onTap,
-        child: Container(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(
-            color: active ? const Color(0xFF2E7D32) : Colors.black.withOpacity(0.55),
-            borderRadius: BorderRadius.circular(size / 2),
-            border: Border.all(color: active ? const Color(0xFF66BB6A) : Colors.white24),
-          ),
-          child: Icon(icon, size: compact ? 18 : 20, color: Colors.white),
+  Widget _tool(IconData icon, String tooltip, VoidCallback onTap, {bool active = false}) {
+    return SizedBox.square(
+      dimension: 48,
+      child: IconButton(
+        tooltip: tooltip,
+        onPressed: onTap,
+        style: IconButton.styleFrom(
+          shape: keyShape,
+          backgroundColor: active ? InkTone.accent : null,
+          foregroundColor: active ? InkTone.bed : InkTone.ink,
         ),
+        icon: Icon(icon, size: 21),
       ),
     );
   }

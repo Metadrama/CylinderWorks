@@ -1,36 +1,79 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'console_companion.dart';
+import 'dyno.dart';
 import 'engine_state.dart';
+import 'explore_model.dart';
+import 'gamepad.dart';
+import 'workshop.dart';
 import 'inspection.dart';
+import 'instruments.dart';
 import 'monitoring_overlay.dart';
 import 'pressure_trace.dart';
+import 'precision_reel.dart';
+import 'throttle.dart';
 
 export 'engine_state.dart' show EngineControlsState;
 
 const _controls = MethodChannel('engine/controls');
-const _minIdle = 900.0;
-const _maxIdle = 3000.0;
-const _faults = ['Healthy', 'Weak battery', 'No spark', 'Rich / flooded'];
-const _parts = ['Crank', 'Rod', 'Piston', 'Housing', 'Valvetrain', 'Gears', 'Gas'];
-final _speeds = {1.0: '1×', .25: '0.25×', .1: '0.1×', .025: '0.025×'};
+const _faults = [
+  'Healthy',
+  'Weak battery',
+  'No spark',
+  'Rich / flooded',
+  'Fuel starvation',
+  'Blocked cooling',
+  'Fouled plug',
+  'Worn rings',
+];
+final _speeds = {1.0: '1×', .25: '¼×', .1: '⅒×', .025: '1/40×'};
 
-enum _Page { run, view, inspect, trace }
+enum _Page { run, explore, build, test }
+const _pageLabels = ['Run', 'Explore', 'Build', 'Test'];
+enum _ExploreTab { guide, trace, layers, readings }
+const _exploreLabels = ['Guide', 'Trace', 'Layers', 'Readings'];
+enum _TestTab { dyno, health, faults, device }
+const _testLabels = ['Dyno', 'Health', 'Faults', 'Device'];
+enum _Mode { outside, cutaway, motion, flow, combustion, parts, heat, wear }
+const _modeLabels = {
+  _Mode.outside: 'Outside',
+  _Mode.cutaway: 'Cutaway',
+  _Mode.motion: 'Motion',
+  _Mode.flow: 'Flow',
+  _Mode.combustion: 'Combustion',
+  _Mode.parts: 'Parts',
+  _Mode.heat: 'Heat',
+  _Mode.wear: 'Wear',
+};
+
+String _trimmed(double value, int digits) {
+  final text = value.toStringAsFixed(digits);
+  return text.contains('.') ? text.replaceFirst(RegExp(r'\.?0+$'), '') : text;
+}
 
 class EngineControlsPanel extends StatefulWidget {
   const EngineControlsPanel({
     super.key,
     this.onStateChanged,
+    this.onSnapshot,
     this.compact = false,
     this.expanded = false,
     this.onToggleSize,
+    this.selectedPart,
+    this.partLabels,
   });
 
   final ValueChanged<EngineControlsState>? onStateChanged;
+  final ValueChanged<ConsoleSnapshot?>? onSnapshot;
   final bool compact, expanded;
   final VoidCallback? onToggleSize;
+  // Optional shared state for the viewport part-label overlay.
+  final ValueNotifier<int?>? selectedPart;
+  final ValueNotifier<bool>? partLabels;
 
   @override
   State<EngineControlsPanel> createState() => _EngineControlsPanelState();
@@ -38,21 +81,62 @@ class EngineControlsPanel extends StatefulWidget {
 
 class _EngineControlsPanelState extends State<EngineControlsPanel> {
   EngineControlsState _state = const EngineControlsState();
+  Map<String, Object?>? _rawControls;
   bool _connected = false;
   _Page _page = _Page.run;
+  _ExploreTab _exploreTab = _ExploreTab.guide;
+  _TestTab _testTab = _TestTab.dyno;
+  _Mode _mode = _Mode.cutaway;
   bool _diagnostics = false;
-  // Unlike the engine's setpoint, the next start target survives a cut/reset.
+  // The next lab target survives stops, cold resets and mechanical operation.
   double _idle = 1200;
-  double? _dragIdle, _dragAngle;
+  EngineConfigValues _config = const EngineConfigValues();
+  EngineTuneValues _tune = const EngineTuneValues();
+  EngineTuneValues _appliedTune = const EngineTuneValues();
+  DynoState _dyno = const DynoState();
+  bool get _configDirty => !_config.sameAs(_state.configValues) || !_tune.sameAs(_appliedTune);
+  String _library = '', _savedRun = '';
+  String? _pullConditions;
+  double _pullLoad = 2;
+  bool _loadingWorkshop = false;
+  int _draftRevision = 0;
+  double? _dragIdle, _dragAngle, _dragScrew;
   final _scroll = ScrollController(keepScrollOffset: false);
+  final _settings = GlobalKey();
+  final _gamepad = GlobalKey<GamepadControlsState>();
   Timer? _poll;
   Future<void> _tail = Future.value();
   int _revision = 0;
   bool _busy = false;
 
+  // Multi-cylinder inspection focus. Count is fitted; focus is immediate.
+  bool _focusAll = true;
+  bool _exploreOpened = false;
+  bool _labelsOn = true;
+  int? _isolatedPart;
+  int? _savedMask;
+  bool _savedAssembled = false;
+  int? _savedCamera;
+  _Mode _savedMode = _Mode.cutaway;
+  late final ValueNotifier<int?> _partNotifier;
+  late final ValueNotifier<bool> _labelsNotifier;
+  bool _ownsPartNotifier = false, _ownsLabelsNotifier = false;
+
+  ConsoleSnapshot get _snapshot => ConsoleSnapshot(_state, _config, _appliedTune, _tune);
+
+  void _stepPage(int delta) {
+    // PageSequence steps the four primary workspaces.
+    _select(_Page.values[(_page.index + delta) % _Page.values.length]);
+  }
+
   @override
   void initState() {
     super.initState();
+    _partNotifier = widget.selectedPart ?? ValueNotifier<int?>(null);
+    _ownsPartNotifier = widget.selectedPart == null;
+    _labelsNotifier = widget.partLabels ?? ValueNotifier<bool>(false);
+    _ownsLabelsNotifier = widget.partLabels == null;
+    _partNotifier.addListener(_onPartNotifier);
     _send('getControls');
     // Avoid sampling the same crank angle every cycle at 1,200 rpm (100 ms).
     _poll = Timer.periodic(const Duration(milliseconds: 73), (_) {
@@ -64,13 +148,31 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
   void dispose() {
     _poll?.cancel();
     _scroll.dispose();
+    _partNotifier.removeListener(_onPartNotifier);
+    if (_ownsPartNotifier) _partNotifier.dispose();
+    if (_ownsLabelsNotifier) _labelsNotifier.dispose();
     super.dispose();
   }
 
-  // Serialize commands (including resume after a paused Start/Stop). A new
-  // command invalidates any older reply, even a poll already on the wire.
-  void _send(String method, [Map<String, Object?>? args]) {
+  void _syncPartValue(int? part) {
+    if (_partNotifier.value == part) return;
+    _partNotifier.value = part;
+  }
+
+  void _onPartNotifier() {
+    final part = _partNotifier.value;
+    if (part == null) {
+      if (_isolatedPart != null) _clearIsolation();
+    } else if (part != _isolatedPart) {
+      _selectPart(part);
+    }
+  }
+
+  // Serialize complete operations, including resume after a paused Start/Stop
+  // and restoring the lab governor. No stale poll can overwrite a command.
+  void _send(String method, [Map<String, Object?>? args, EngineTuneValues? followTune]) {
     final revision = ++_revision;
+    final draft = _draftRevision;
     _busy = true;
     _tail = _tail.then((_) async {
       if (!mounted) return;
@@ -78,13 +180,19 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
       try {
         result = await _controls.invokeMapMethod<String, Object?>(method, args);
         if (!mounted) return;
-        if (method == 'setRpm' &&
-            args?['activeOnly'] != true &&
-            result?['paused'] == true) {
+        if (followTune != null && result != null && result.isNotEmpty) {
+          result = await _controls.invokeMapMethod<String, Object?>('setTune', followTune.toMap());
+        } else if (method == 'setRpm' && args?['activeOnly'] != true && result?['paused'] == true) {
           result = await _controls.invokeMapMethod<String, Object?>(
-            'setPaused',
-            {'paused': false},
+            'setPaused', {'paused': false},
           );
+        } else if (method == 'setIdle' && args?['mechanical'] == false) {
+          final switched = EngineControlsState.fromMap(result);
+          if (switched.mechanicalIdle == false && switched.active && switched.rpm != _idle) {
+            result = await _controls.invokeMapMethod<String, Object?>(
+              'setRpm', {'rpm': _idle, 'activeOnly': true},
+            );
+          }
         }
       } on MissingPluginException {
         // The platform view may still be attaching.
@@ -96,18 +204,73 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
       }
       if (!mounted || revision != _revision) return;
       if (result == null || result.isEmpty) {
-        if (_connected) setState(() => _connected = false);
+        if (_connected) {
+          setState(() => _connected = false);
+          widget.onSnapshot?.call(null);
+        }
         return;
       }
       final next = EngineControlsState.fromMap(result);
+      if (!_loadingWorkshop && result.containsKey('pullStatus')) _readWorkshop();
+      final adopt = !_configDirty || (draft == _draftRevision &&
+          (method == 'setConfig' || method == 'setTune'));
+      bool resetPart = false;
+      var stalledNow = false;
       setState(() {
+        final old = _state;
+        final changedEngine = old.engineId != next.engineId;
+        final changedCount = old.cylinders != next.cylinders;
+        final changedFocus = old.focusCylinder != next.focusCylinder;
+        stalledNow = next.stalled && !old.stalled;
+        if (changedEngine || method == 'resetCold' || next.paused != old.paused ||
+            next.mechanicalIdle != old.mechanicalIdle || changedCount || changedFocus) {
+          _clearDrag();
+        }
+        if (changedEngine) {
+          _mode = _Mode.cutaway;
+          _focusAll = true;
+          if (_isolatedPart != null) {
+            _isolatedPart = null;
+            _savedMask = null;
+            resetPart = true;
+          }
+        } else if (changedCount) {
+          _focusAll = true;
+          if (_isolatedPart != null) {
+            _isolatedPart = null;
+            _savedMask = null;
+            resetPart = true;
+          }
+        }
         _state = next;
+        _rawControls = result;
         _connected = true;
-        if (next.active) _idle = next.rpm.clamp(_minIdle, _maxIdle).toDouble();
-        if (!next.paused) _dragAngle = null;
+        if (next.active && next.mechanicalIdle != true) _idle = next.rpm;
+        _idle = _idle.clamp(next.minIdle, _maxIdle);
+        _dyno = DynoState.fromMap(result);
+        _appliedTune = EngineTuneValues.fromMap(result);
+        if (adopt) {
+          _config = next.configValues;
+          _tune = _appliedTune;
+        }
       });
+      if (resetPart) _syncPartValue(null);
+      if (stalledNow && _scroll.hasClients) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _scroll.hasClients) _scroll.jumpTo(0);
+        });
+      }
       widget.onStateChanged?.call(next);
+      widget.onSnapshot?.call(_snapshot);
     });
+  }
+
+  double get _maxIdle => _state.maxIdle > _state.minIdle ? _state.maxIdle : _state.minIdle + 1000;
+
+  void _clearDrag() {
+    _dragAngle = null;
+    _dragIdle = null;
+    _dragScrew = null;
   }
 
   void _commitIdle(double value) {
@@ -115,390 +278,1718 @@ class _EngineControlsPanelState extends State<EngineControlsPanel> {
       _idle = value.roundToDouble();
       _dragIdle = null;
     });
-    // Staging an idle while stopped must never operate the starter. Native
-    // rechecks this condition in case a start fails during the drag.
+    // Native rechecks this condition in case a start failed during the drag.
     if (_state.active) _send('setRpm', {'rpm': _idle, 'activeOnly': true});
+  }
+
+  void _setIdle(bool mechanical, double screw) {
+    setState(_clearDrag);
+    _send('setIdle', {'mechanical': mechanical, 'screw': screw});
+  }
+
+  double get _angle =>
+      (_dragAngle ?? _state.focusedAngle).clamp(0.0, _state.cycleDeg.toDouble());
+
+  void _sendPreview(double degrees) {
+    if (_state.isTwoStroke) {
+      _send('setCylinderAngleDegrees', {
+        'slot': _state.focusCylinder,
+        'degrees': degrees,
+      });
+    } else {
+      _send('setAngleDegrees', {'degrees': degrees});
+    }
   }
 
   void _preview(double degrees) {
     setState(() => _dragAngle = degrees);
     // Drop intermediate poses if the renderer is busy. Always send the final one.
-    if (!_busy) _send('setAngleDegrees', {'degrees': degrees});
+    if (!_busy) _sendPreview(degrees);
   }
 
-  double get _angle => (_dragAngle ?? _state.angleDeg).clamp(0.0, 720.0);
+  void _stepTo(double target) {
+    if (!_connected || _dyno.pulling) return;
+    // Stepping is an explicitly paused geometry preview; the running physics
+    // state is kept and restored on Resume.
+    if (!_state.paused) _send('setPaused', {'paused': true});
+    _sendPreview(target);
+  }
+
+  void _selectEngine(int id) {
+    if (id == _state.engineId) return;
+    if (_isolatedPart != null) _clearIsolation();
+    setState(() {
+      _clearDrag();
+      _mode = _Mode.cutaway;
+      _focusAll = true;
+    });
+    _send('setEngine', {'engineId': id});
+    _applyMode(_Mode.cutaway, force: true);
+    _scroll.jumpTo(0);
+  }
+
+  void _select(_Page page) {
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    final opening = page == _Page.explore && !_exploreOpened;
+    setState(() {
+      _clearDrag();
+      _page = page;
+      if (page == _Page.explore) _exploreOpened = true;
+    });
+    _labelsNotifier.value = page == _Page.explore && _labelsOn;
+    // First opening of Explore starts with the closed, solid casting. The
+    // cutaway and other inspection layers are one tap away.
+    if (opening && _state.isTwoStroke && _state.mechanicalIdle != null) {
+      _applyMode(_Mode.outside);
+    }
+  }
+
+  Future<void> _readWorkshop() async {
+    _loadingWorkshop = true;
+    try {
+      final raw = await _controls.invokeMethod<String>('getWorkshop');
+      if (!mounted || raw == null || raw.isEmpty) return;
+      final data = jsonDecode(raw);
+      if (data is Map) {
+        setState(() {
+          if (data['library'] is String) _library = data['library'];
+          if (data['reference'] is String) _savedRun = data['reference'];
+        });
+      }
+    } on Exception {
+      _storageWarning('Could not load the workshop.');
+    }
+  }
+
+  void _storageWarning(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _saveWorkshop({String? library, String? reference}) async {
+    setState(() {
+      _library = library ?? _library;
+      _savedRun = reference ?? _savedRun;
+    });
+    final data = jsonEncode({'library': _library, 'reference': _savedRun});
+    try {
+      if (await _controls.invokeMethod<bool>('saveWorkshop', {'data': data}) == true) return;
+    } on Exception {
+      // Keep the in-memory copy if local storage is unavailable.
+    }
+    _storageWarning('Workshop changes saved for this session only.');
+  }
+
+  void _stage(EngineConfigValues geometry, EngineTuneValues tune) {
+    setState(() {
+      _draftRevision++;
+      _config = geometry.clamped();
+      _tune = tune;
+    });
+    widget.onSnapshot?.call(_snapshot);
+  }
+
+  void _editConfig(EngineConfigValues next) => _stage(next, _tune);
+  void _stagePreset(EnginePreset preset) =>
+      _editConfig(preset.values.copyWith(cylinders: _config.cylinders));
+  void _resetConfig() => _stage(_state.configValues, _appliedTune);
+
+  void _applyConfig() {
+    if (!_connected || !_configDirty || _dyno.pulling) return;
+    if (_config.sameAs(_state.configValues)) {
+      _send('setTune', _tune.toMap());
+    } else {
+      _send('setConfig', _config.toMap(), _tune.sameAs(_appliedTune) ? null : _tune);
+    }
+  }
+
+  void _openHealth() {
+    if (_page != _Page.test || _testTab != _TestTab.health) {
+      if (_scroll.hasClients) _scroll.jumpTo(0);
+      setState(() {
+        _clearDrag();
+        _page = _Page.test;
+        _testTab = _TestTab.health;
+      });
+      _labelsNotifier.value = false;
+    }
+  }
+
+  Future<void> _confirmRebuild() async {
+    if (!_connected) return;
+    final engine = _state.engineName.toLowerCase();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: InkTone.panel,
+        scrollable: true,
+        title: const Text('Rebuild engine?'),
+        content: Text(
+          'Clears wear, fouling and damage on the ${_state.isTwoStroke && _state.cylinders > 1 ? 'all ${_state.cylinders} cylinders of the ' : ''}'
+          '$engine engine. Removes the bench fault. Geometry and tune are kept.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Rebuild'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) _send('rebuild');
+  }
+
+  // --- Focus, representation modes and part isolation -----------------------
+
+  void _selectFocus(int? slot) {
+    if (!_connected) return;
+    if (slot == null) {
+      setState(() {
+        _focusAll = true;
+        _clearDrag();
+      });
+      _send('setFocusCylinder', {'slot': 0});
+      if (_state.cameraPreset != 0) _send('setCameraPreset', {'preset': 0});
+      return;
+    }
+    setState(() {
+      _focusAll = false;
+      _clearDrag();
+    });
+    _send('setFocusCylinder', {'slot': slot});
+    if (_state.cameraPreset == 0 || _state.cameraPreset < 0) {
+      _send('setCameraPreset', {'preset': 1});
+    }
+  }
+
+  List<_Mode> get _modes {
+    final shell = _state.isTwoStroke && _state.mechanicalIdle != null;
+    return [
+      if (shell) _Mode.outside,
+      _Mode.cutaway,
+      _Mode.motion,
+      _Mode.flow,
+      _Mode.combustion,
+      _Mode.parts,
+      _Mode.heat,
+      _Mode.wear,
+    ];
+  }
+
+  int _modeCamera(_Mode mode) {
+    // Whole-bank modes keep the full-span framing; a focused cylinder gets
+    // the close inspection cameras instead.
+    if (_state.isTwoStroke && _state.cylinders > 1 && _focusAll) return 0;
+    return switch (mode) {
+      _Mode.outside || _Mode.cutaway || _Mode.parts => 0,
+      _Mode.motion => 2,
+      _Mode.flow => _state.isTwoStroke ? 4 : 1,
+      _Mode.combustion || _Mode.heat || _Mode.wear => 1,
+    };
+  }
+
+  String _modeNote(EngineControlsState s) => switch (_mode) {
+    _Mode.outside =>
+      'Closed shell. Cutaway or Motion shows the moving parts inside; the outside view keeps the housing intact.',
+    _Mode.cutaway =>
+      'Sectioned castings expose the gas path and moving parts together. Gas is hidden so the metal reads clearly.',
+    _Mode.motion =>
+      'Only the crank, connecting rod and piston are shown. Castings and gas are hidden so the mechanism reads clearly.',
+    _Mode.flow =>
+      'Flow layer on: crankcase blue, reed intake cyan, transfer teal and exhaust orange. Blue-white marks spark. Illustrates the single-zone model, not CFD.',
+    _Mode.combustion =>
+      'Combustion layer on: the chamber is framed so spark and heat release are visible. Orange glow is the single-zone burn, not CFD.',
+    _Mode.parts =>
+      'Solid part groups only. Tap a label over the engine or a part below to isolate and explain it. Show whole engine returns.',
+    _Mode.heat =>
+      'Head ${s.headTempK.round()} K · ${thermalStatusFor(s.headTempK)}. Temperature is modelled per cylinder gas volume; no local thermal texture is drawn.',
+    _Mode.wear =>
+      '${_focusLabel(s) ?? 'Engine'} condition ${s.healthSummary} · wear ${(s.wear * 100).round()}% · fouling ${(s.fouling * 100).round()}% · damage ${(s.worstDamage * 100).round()}%. Stored per cylinder; no local damage texture is drawn.',
+  };
+
+  void _applyMode(_Mode mode, {bool force = false}) {
+    if (!_connected) return;
+    if (mode == _Mode.outside && !(_state.isTwoStroke && _state.mechanicalIdle != null)) return;
+    if (_isolatedPart != null) {
+      _isolatedPart = null;
+      _savedMask = null;
+      _syncPartValue(null);
+    }
+    setState(() => _mode = mode);
+    final s = _state;
+    final shell = s.isTwoStroke && s.mechanicalIdle != null;
+    final mask = switch (mode) {
+      _Mode.motion => 0x07,
+      _Mode.flow || _Mode.combustion => 0x7f,
+      _ => 0x3f,
+    };
+    final assembled = mode == _Mode.outside;
+    if (shell && (force || s.assembled != assembled)) {
+      _send('setAssembled', {'assembled': assembled});
+    }
+    for (var part = 0; part < 7; part++) {
+      final want = (mask & (1 << part)) != 0;
+      if (force || s.visible(part) != want) {
+        _send('setPartVisible', {'part': part, 'visible': want});
+      }
+    }
+    final camera = _modeCamera(mode);
+    if (force || s.cameraPreset != camera) _send('setCameraPreset', {'preset': camera});
+  }
+
+  void _selectPart(int part) {
+    if (!_connected || part < 0 || part >= 7) return;
+    final s = _state;
+    if (_isolatedPart == null) {
+      _savedMask = (s.visibleMask & 0x7f);
+      _savedAssembled = s.assembled;
+      _savedCamera = s.cameraPreset;
+      _savedMode = _mode;
+    }
+    setState(() {
+      _isolatedPart = part;
+      _mode = _Mode.parts;
+    });
+    _syncPartValue(part);
+    if (s.isTwoStroke && s.mechanicalIdle != null && s.assembled) {
+      _send('setAssembled', {'assembled': false});
+    }
+    for (var i = 0; i < 7; i++) {
+      final want = i == part;
+      if (s.visible(i) != want) _send('setPartVisible', {'part': i, 'visible': want});
+    }
+    final camera = partCameraPreset(s, part);
+    if (s.cameraPreset != camera) _send('setCameraPreset', {'preset': camera});
+  }
+
+  void _clearIsolation() {
+    final s = _state;
+    final wasIsolated = _isolatedPart != null;
+    final mask = _savedMask ?? 0x3f;
+    final assembled = _savedAssembled;
+    final camera = _savedCamera;
+    final mode = _savedMode;
+    setState(() {
+      _isolatedPart = null;
+      _savedMask = null;
+      _mode = mode;
+    });
+    _syncPartValue(null);
+    if (!wasIsolated || !_connected) return;
+    if (s.isTwoStroke && s.mechanicalIdle != null && s.assembled != assembled) {
+      _send('setAssembled', {'assembled': assembled});
+    }
+    for (var i = 0; i < 7; i++) {
+      final want = (mask & (1 << i)) != 0;
+      if (s.visible(i) != want) _send('setPartVisible', {'part': i, 'visible': want});
+    }
+    if (camera != null && camera >= 0 && s.cameraPreset != camera) {
+      _send('setCameraPreset', {'preset': camera});
+    }
+  }
+
+  void _toggleLayerPart(int part, bool visible) {
+    if (_isolatedPart != null) _clearIsolation();
+    _send('setPartVisible', {'part': part, 'visible': visible});
+  }
+
+  void _setLabels(bool visible) {
+    setState(() => _labelsOn = visible);
+    _labelsNotifier.value = _page == _Page.explore && visible;
+  }
+
+  Future<void> _openSettingsDialog() async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        var locked = _state.resolutionScaleLocked;
+        return StatefulBuilder(
+          builder: (dialogContext, setDialogState) => AlertDialog(
+            backgroundColor: InkTone.panel,
+            scrollable: true,
+            insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            title: const Text('Settings', style: TextStyle(color: InkTone.ink, fontSize: 18)),
+            content: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const SectionTitle('Graphics'),
+                Text('Render quality · ${_state.qualityName}',
+                    style: const TextStyle(color: InkTone.ink)),
+                const SizedBox(height: 6),
+                Wrap(spacing: 6, children: [
+                  FilterChip(
+                    key: const Key('settings-adaptive'),
+                    label: const Text('Adaptive resolution'),
+                    selected: !locked,
+                    onSelected: !_connected
+                        ? null
+                        : (adaptive) {
+                            setDialogState(() => locked = !adaptive);
+                            _send('setResolutionScaleLocked', {'locked': !adaptive});
+                          },
+                  ),
+                ]),
+                const Text(
+                  'The renderer lowers resolution and shading detail when frame time rises. '
+                  'Physics step and timing never change.',
+                  style: TextStyle(color: InkTone.muted, fontSize: 12),
+                ),
+                const SectionTitle('Controls'),
+                OutlinedButton.icon(
+                  key: const Key('settings-bindings'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                    foregroundColor: InkTone.ink,
+                    side: const BorderSide(color: InkTone.edge),
+                    shape: keyShape,
+                  ),
+                  onPressed: () {
+                    Navigator.pop(dialogContext);
+                    _gamepad.currentState?.openSettings();
+                  },
+                  icon: const Icon(Icons.sports_esports_outlined, size: 20),
+                  label: const Text('Controller & keyboard bindings…'),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Drag to orbit · two fingers to pan · pinch to zoom · Move repositions the assembly. '
+                  'Gamepad and keyboard follow the bindings above.',
+                  style: TextStyle(color: InkTone.muted, fontSize: 12),
+                ),
+                const SectionTitle('Labels'),
+                const Text(
+                  'Part labels appear over the engine in Explore. Hide them there at any time; '
+                  'the accessible parts list always stays available.',
+                  style: TextStyle(color: InkTone.muted, fontSize: 12),
+                ),
+              ],
+            ),
+            actions: [
+              FilledButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Done'),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    final s = _state;
+    return GamepadControls(
+      key: _gamepad,
+      connected: _connected, epoch: s.throttleEpoch, paused: s.paused,
+      pulling: _dyno.pulling, running: s.state == 2,
+      onStartStop: () => _send('setRpm', {'rpm': s.active ? 0.0 : _idle}),
+      onPause: () => _send('setPaused', {'paused': !s.paused}),
+      onCamera: () => _send('setCameraPreset', {'preset': (s.cameraPreset + 1) % s.cameraNames.length}),
+      onAudio: () { if (s.audioSupported) _toggleAudio(); },
+      child: PageSequence(onStep: _stepPage, child: _console()),
+    );
+  }
+
+  void _toggleAudio() => _send('setAudioEnabled', {
+    'enabled': !_state.audioEnabled || !_state.audioAvailable,
+  });
+
+  Widget _console() {
     return Material(
-      color: const Color(0xff131b24),
-      borderRadius: BorderRadius.circular(widget.compact ? 0 : 16),
-      clipBehavior: Clip.antiAlias,
+      color: InkTone.panel,
       child: DefaultTextStyle.merge(
-        style: const TextStyle(color: Colors.white, fontSize: 13),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _status(),
-            _navigation(),
-            const Divider(height: 1, color: Colors.white12),
-            Expanded(
-              child: Scrollbar(
-                controller: _scroll,
-                child: ScrollConfiguration(
-                  behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
-                  child: SingleChildScrollView(
-                    controller: _scroll,
-                    padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
-                    child: switch (_page) {
-                      _Page.run => _run(),
-                      _Page.view => _view(),
-                      _Page.inspect => _connected
-                          ? Inspection(state: _state)
-                          : const Text('Waiting for engine measurements…'),
-                      _Page.trace => PressureTrace(
-                        samples: _connected ? _state.pressureTrace : const [],
-                        paused: _state.paused,
-                        compact: widget.compact && !widget.expanded,
-                      ),
-                    },
+        style: const TextStyle(color: InkTone.ink, fontSize: 13, fontFeatures: digits),
+        child: LayoutBuilder(builder: (context, constraints) {
+          final height = constraints.maxHeight;
+          final inset = constraints.maxWidth < 350 ? 8.0 : 12.0;
+          final run = _page == _Page.run;
+          final s = _state;
+          final statusHeight = height < 390 ? 40.0 : 48.0;
+          final gripHeight = (height * .17).clamp(54.0, 68.0);
+          final pinnedGrip = ((height - statusHeight - 48 - 36 - 32) * .35).clamp(54.0, 60.0);
+          final showThrottle = run && _connected && s.throttleEpoch >= 0 && !s.paused &&
+              !s.stalled && s.state != 5 && !_dyno.pulling;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(
+                height: statusHeight,
+                child: Padding(
+                  padding: EdgeInsets.symmetric(horizontal: inset),
+                  child: _status(run),
+                ),
+              ),
+              if (run)
+                Padding(
+                  padding: EdgeInsets.symmetric(horizontal: inset),
+                  child: _transport(),
+                ),
+              if (run && _connected) ...[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(0, 4, 0, 0),
+                  child: _brakeBar(),
+                ),
+                if (showThrottle)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                    child: Throttle(
+                      channel: _controls,
+                      epoch: s.throttleEpoch,
+                      opening: s.throttleOpening,
+                      enabled: s.state == 2,
+                      height: pinnedGrip,
+                    ),
+                  ),
+              ],
+              Expanded(
+                child: Scrollbar(
+                  controller: _scroll,
+                  child: ScrollConfiguration(
+                    behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+                    child: SingleChildScrollView(
+                      controller: _scroll,
+                      padding: EdgeInsets.fromLTRB(inset, run ? 6 : 0, inset, 16),
+                      child: switch (_page) {
+                        _Page.run => _run(),
+                        _Page.explore => _explore(gripHeight),
+                        _Page.build => _build(),
+                        _Page.test => _test(gripHeight),
+                      },
+                    ),
                   ),
                 ),
               ),
-            ),
-          ],
-        ),
+              if (_page == _Page.build && _state.isTwoStroke && _connected)
+                Padding(
+                  padding: EdgeInsets.symmetric(horizontal: inset, vertical: 4),
+                  child: _draftActions(),
+                ),
+              _navigation(),
+            ],
+          );
+        }),
       ),
     );
   }
 
-  Widget _status() {
+  Widget _status(bool run) {
     final s = _state;
-    return Container(
-      height: 36,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      color: const Color(0xff1c2835),
-      child: Row(
-        spacing: 6,
-        children: [
-          Icon(
-            s.paused ? Icons.pause_circle_outline : Icons.circle,
-            size: s.paused ? 16 : 9,
-            color: !_connected || s.paused
-                ? Colors.white70
-                : s.reason != 0 || s.state == 5
-                ? const Color(0xfffab219)
-                : s.active
-                ? const Color(0xff5bd3a5)
-                : Colors.white60,
+    final warning = s.state == 5 || (s.reason != 0 && s.reason != 9);
+    final color = !_connected || s.paused ? InkTone.muted
+        : warning ? InkTone.warning : s.active ? InkTone.running : InkTone.muted;
+    final label = !_connected ? 'Connecting…' : s.paused ? 'Paused' : s.stateName;
+    final engineTag = s.isTwoStroke
+        ? (s.cylinders > 1 ? '2T ×${s.cylinders}' : '2T')
+        : '4T';
+    final focus = _focusLabel(s);
+    final subtitle = _dyno.pulling
+        ? 'Dyno · ${_dyno.pullElapsed.toStringAsFixed(1)} s'
+        : _dyno.brakeNm > 0
+            ? 'Brake · ${_dyno.brakeNm.toStringAsFixed(1)} N·m'
+            : '${focus == null ? '' : '$focus · '}${strokeAt(_angle, s.cycleDeg)}  ${_angle.floor()}°';
+    return Row(
+      spacing: 8,
+      children: [
+        Expanded(
+          flex: 5,
+          child: FittedBox(
+            alignment: Alignment.centerLeft,
+            fit: BoxFit.scaleDown,
+            child: !_connected || s.paused
+                ? Text(_connected ? 'Pose only' : '—',
+                    style: const TextStyle(fontSize: 23, fontWeight: FontWeight.bold))
+                : Text.rich(
+                    TextSpan(
+                      text: '${s.actualRpm.round()}',
+                      style: instrumentStyle.copyWith(fontSize: 25, height: 1.1, fontWeight: FontWeight.w600),
+                      children: const [
+                        TextSpan(text: ' rpm', style: TextStyle(fontSize: 16, color: InkTone.muted, fontWeight: FontWeight.w500)),
+                      ],
+                    ),
+                    semanticsLabel: 'Actual speed ${s.actualRpm.round()} rpm',
+                  ),
           ),
-          Flexible(
-            flex: 4,
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(
-                !_connected ? 'Connecting…' : s.paused ? 'Paused' : s.stateName,
-                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+        ),
+        Expanded(
+          flex: 6,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    spacing: 5,
+                    children: [
+                      if (_connected) Text(engineTag,
+                          style: const TextStyle(color: InkTone.muted, fontWeight: FontWeight.w600)),
+                      Icon(s.paused ? Icons.pause_circle_outline : warning ? Icons.warning_amber : Icons.circle,
+                          size: s.paused || warning ? 16 : 8, color: color),
+                      Text(label, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                    ],
+                  ),
+                ),
               ),
-            ),
+              if (_connected)
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(subtitle,
+                        style: const TextStyle(color: InkTone.muted, fontSize: 13)),
+                  ),
+                ),
+            ],
           ),
-          if (_connected) ...[
-            Flexible(
-              flex: 4,
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(s.paused ? 'Pose only' : '${s.actualRpm.round()} rpm'),
-              ),
-            ),
-            Expanded(
-              flex: 7,
-              child: FittedBox(
-                alignment: Alignment.centerRight,
-                fit: BoxFit.scaleDown,
-                child: Text('${strokeAt(_angle)}  ${_angle.floor()}°'),
-              ),
-            ),
-          ],
-        ],
-      ),
+        ),
+        if (!run) SizedBox(width: 70, child: _stop()),
+      ],
     );
   }
 
   Widget _navigation() {
-    const labels = ['Run', 'View', 'Inspect', 'Trace'];
-    return Row(
-      children: [
-        for (final page in _Page.values)
-          Expanded(
-            child: Semantics(
-              selected: page == _page,
-              button: true,
-              child: InkWell(
-                onTap: () {
-                  _scroll.jumpTo(0);
-                  setState(() => _page = page);
-                },
-                child: Container(
-                  alignment: Alignment.center,
-                  height: 44,
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  decoration: BoxDecoration(
-                    border: Border(
-                      bottom: BorderSide(
-                        width: 2,
-                        color: page == _page
-                            ? Theme.of(context).colorScheme.primary
-                            : Colors.transparent,
-                      ),
+    return Material(
+      color: InkTone.bed,
+      child: Row(
+        children: [
+          for (final page in _Page.values)
+            Expanded(
+              child: Semantics(
+                selected: page == _page,
+                button: true,
+                child: InkWell(
+                  onTap: () => _select(page),
+                  child: Container(
+                    alignment: Alignment.center,
+                    height: 48,
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    decoration: BoxDecoration(
+                      border: Border(top: BorderSide(
+                        width: 2, color: page == _page ? InkTone.accent : Colors.transparent,
+                      )),
                     ),
-                  ),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      labels[page.index],
-                      style: TextStyle(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(_pageLabels[page.index], style: TextStyle(
                         fontWeight: FontWeight.w600,
-                        color: page == _page ? Colors.white : Colors.white70,
-                      ),
+                        color: page == _page ? InkTone.accent : InkTone.muted,
+                      )),
                     ),
                   ),
                 ),
               ),
             ),
-          ),
-        if (widget.onToggleSize != null)
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            tooltip: widget.expanded ? 'Shrink controls' : 'Expand controls',
-            onPressed: widget.onToggleSize,
-            icon: Icon(widget.expanded ? Icons.expand_more : Icons.expand_less),
-          ),
-      ],
-    );
-  }
-
-  Widget _run() {
-    final s = _state;
-    final idle = _dragIdle ?? _idle;
-    const padding = EdgeInsets.symmetric(horizontal: 6);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          spacing: 6,
-          children: [
-            Expanded(
-              child: FilledButton(
-                style: FilledButton.styleFrom(padding: padding),
-                onPressed: !_connected || s.active
-                    ? null
-                    : () => _send('setRpm', {'rpm': _idle}),
-                child: const FittedBox(child: Text('Start')),
+          Tooltip(
+            message: 'Settings',
+            child: InkWell(
+              key: const Key('open-settings'),
+              onTap: _openSettingsDialog,
+              child: const SizedBox(
+                height: 48, width: 40,
+                child: Icon(Icons.settings_outlined, size: 20, color: InkTone.muted),
               ),
             ),
-            Expanded(
-              child: OutlinedButton(
-                style: OutlinedButton.styleFrom(padding: padding),
-                onPressed: !_connected ? null : () => _send('setRpm', {'rpm': 0.0}),
-                child: const FittedBox(child: Text('Stop')),
-              ),
-            ),
-            Expanded(
-              child: FilledButton.tonal(
-                style: FilledButton.styleFrom(padding: padding),
-                onPressed: !_connected
-                    ? null
-                    : () => _send('setPaused', {'paused': !s.paused}),
-                child: FittedBox(child: Text(s.paused ? 'Resume' : 'Pause')),
-              ),
-            ),
-          ],
-        ),
-        if (s.reason != 0)
-          Row(
-            spacing: 6,
-            children: [
-              const Icon(Icons.warning_amber, color: Color(0xfffab219), size: 18),
-              Expanded(child: Text('Reason: ${s.reasonName}')),
-            ],
           ),
-        if (s.paused) ...[
-          Row(
-            children: [
-              const Text('Pose'),
-              Expanded(
-                child: Slider(
-                  max: 720,
-                  value: _angle,
-                  semanticFormatterCallback: (v) => '${v.round()} degrees',
-                  onChanged: _connected ? _preview : null,
-                  onChangeEnd: (degrees) {
-                    setState(() => _dragAngle = null);
-                    _send('setAngleDegrees', {'degrees': degrees});
-                  },
-                ),
-              ),
-              Text('${_angle.floor()}°'),
-            ],
-          ),
-          Geometry(state: s),
-          const Text('Thermodynamics frozen. Resume returns to the simulation.'),
-          const SizedBox(height: 6),
+          if (widget.onToggleSize != null)
+            IconButton(
+              tooltip: widget.expanded ? 'Shrink controls' : 'Expand controls',
+              onPressed: () {
+                if (widget.expanded && _scroll.hasClients) _scroll.jumpTo(0);
+                widget.onToggleSize!();
+              },
+              icon: Icon(widget.expanded ? Icons.expand_more : Icons.expand_less),
+            ),
         ],
-        Row(
-          spacing: 4,
-          children: [
-            const Tooltip(message: 'Playback speed · RPM unchanged', child: Icon(Icons.slow_motion_video, size: 20)),
-            for (final entry in _speeds.entries)
-              Expanded(
-                child: _choice(
-                  entry.value,
-                  (s.timeScale - entry.key).abs() < .0001,
-                  () => _send('setTimeScale', {'scale': entry.key}),
-                ),
-              ),
-          ],
-        ),
-        if (!s.paused)
-          Row(
-            children: [
-              const Text('Idle'),
-              Expanded(
-                child: Slider(
-                  min: _minIdle,
-                  max: _maxIdle,
-                  divisions: 42,
-                  value: idle,
-                  semanticFormatterCallback: (v) => '${v.round()} rpm',
-                  onChanged: (v) => setState(() => _dragIdle = v),
-                  onChangeEnd: _commitIdle,
-                ),
-              ),
-              Text('${idle.round()} rpm'),
-            ],
-          ),
-        Row(
-          spacing: 8,
-          children: [
-            Expanded(
-              child: DropdownButton<int>(
-                isExpanded: true,
-                value: s.fault >= 0 && s.fault < _faults.length ? s.fault : null,
-                hint: const Text('Fault'),
-                style: Theme.of(context).textTheme.bodySmall,
-                selectedItemBuilder: (context) => [
-                  for (final name in _faults)
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: FittedBox(fit: BoxFit.scaleDown, child: Text('Fault: $name')),
-                    ),
-                ],
-                items: [
-                  for (final (id, name) in _faults.indexed)
-                    DropdownMenuItem(value: id, child: Text(name)),
-                ],
-                onChanged: !_connected ? null : (fault) {
-                  if (fault != null) _send('setFault', {'fault': fault});
-                },
-              ),
-            ),
-            TextButton(
-              style: TextButton.styleFrom(padding: padding),
-              onPressed: !_connected ? null : () => _send('resetCold'),
-              child: const Text('Cold reset'),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        const Text(
-          'Playback changes time, not RPM. Pause to scrub 0–720°.',
-          style: TextStyle(color: Colors.white70),
-        ),
-        if (_connected && !s.paused) ...[
-          const Divider(height: 22),
-          StartReadings(state: s),
-        ],
-      ],
-    );
-  }
-
-  Widget _choice(String label, bool selected, VoidCallback choose) {
-    return Semantics(
-      selected: selected,
-      child: TextButton(
-        style: TextButton.styleFrom(
-          foregroundColor: selected ? Colors.white : Colors.white70,
-          backgroundColor: selected ? const Color(0xff284e75) : Colors.white.withValues(alpha: .05),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          padding: const EdgeInsets.symmetric(horizontal: 6),
-          textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-        ),
-        onPressed: _connected ? choose : null,
-        child: FittedBox(fit: BoxFit.scaleDown, child: Text(label)),
       ),
     );
   }
 
-  Widget _view() {
+  Widget _transportKey(String label, IconData icon, VoidCallback? action, {
+    Color fill = InkTone.key, Color ink = InkTone.ink,
+  }) {
+    return SizedBox(
+      height: 36,
+      child: FilledButton(
+        style: FilledButton.styleFrom(
+          shape: keyShape,
+          backgroundColor: fill,
+          foregroundColor: ink,
+          disabledForegroundColor: InkTone.muted,
+          disabledBackgroundColor: InkTone.key,
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+        ),
+        onPressed: _connected ? action : null,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(spacing: 3, children: [
+            Icon(icon, size: 18),
+            Text(label, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _stop() => _transportKey(
+    'Stop', Icons.stop_rounded, () => _send('setRpm', {'rpm': 0.0}),
+    fill: InkTone.key, ink: InkTone.ink,
+  );
+
+  Widget _transport() {
+    final s = _state;
+    return Row(
+      spacing: 6,
+      children: [
+        Expanded(child: _transportKey(
+          'Start', Icons.power_settings_new,
+          s.active ? null : () => _send('setRpm', {'rpm': _idle}),
+          fill: InkTone.accent, ink: InkTone.bed,
+        )),
+        Expanded(child: _stop()),
+        Expanded(child: _transportKey(
+          s.paused ? 'Resume' : 'Pause',
+          s.paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+          () {
+            if (_scroll.hasClients) _scroll.jumpTo(0);
+            _send('setPaused', {'paused': !s.paused});
+          },
+        )),
+        if (s.audioSupported) _audioButton(),
+      ],
+    );
+  }
+
+  Widget _brakeBar() {
+    final nm = _dyno.brakeNm;
+    final enabled = _connected && !_dyno.pulling;
+    Widget step(String label, Key key, double delta, String tooltip) => TextButton(
+      key: key,
+      onPressed: enabled ? () => _send('setBrake', {'nm': (nm + delta).clamp(0.0, _state.brakeLimit).toDouble()}) : null,
+      style: TextButton.styleFrom(
+        minimumSize: const Size(40, 30),
+        padding: EdgeInsets.zero,
+        foregroundColor: InkTone.ink,
+        backgroundColor: InkTone.key,
+        shape: keyShape,
+        textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+      ),
+      child: Tooltip(message: tooltip, child: Text(label)),
+    );
+    return SizedBox(
+      height: 32,
+      child: Row(spacing: 6, children: [
+        Expanded(
+          child: FittedBox(
+            alignment: Alignment.centerLeft,
+            fit: BoxFit.scaleDown,
+            child: Text(
+              _dyno.pulling
+                  ? 'Brake · dyno pull active'
+                  : 'Brake load · ${nm.toStringAsFixed(1)} N·m${nm == 0 ? ' (free)' : ''}',
+              style: const TextStyle(color: InkTone.muted, fontSize: 12),
+            ),
+          ),
+        ),
+        step('−', const Key('brake-less'), -.5, 'Less brake load'),
+        step('+', const Key('brake-more'), .5, 'More brake load'),
+      ]),
+    );
+  }
+
+  Widget _audioButton() {
+    final s = _state;
+    final (action, icon) = switch ((s.audioEnabled, s.audioAvailable)) {
+      (true, true) => ('Mute engine sound', Icons.volume_up),
+      (false, true) => ('Unmute engine sound', Icons.volume_off),
+      (true, false) => ('Engine audio unavailable. Retry', Icons.volume_mute),
+      (false, false) => ('Engine audio unavailable. Unmute and retry', Icons.volume_off),
+    };
+    return SizedBox.square(
+      dimension: 48,
+      child: IconButton(
+        style: IconButton.styleFrom(shape: keyShape, backgroundColor: InkTone.key),
+        tooltip: action,
+        onPressed: !_connected ? null : _toggleAudio,
+        icon: Badge(
+          isLabelVisible: !s.audioAvailable,
+          backgroundColor: InkTone.warning,
+          label: const Icon(Icons.refresh, size: 12, color: Colors.black),
+          child: Icon(icon, size: 21),
+        ),
+      ),
+    );
+  }
+
+  void _openSettings() {
+    final context = _settings.currentContext;
+    if (context != null) Scrollable.ensureVisible(context, duration: const Duration(milliseconds: 200));
+  }
+
+  // --- Run workspace --------------------------------------------------------
+
+  Widget _run() {
+    final s = _state;
+    final mechanical = s.mechanicalIdle == true;
+    final screw = _dragScrew ?? s.idleScrew;
+    final idle = (_dragIdle ?? _idle).clamp(s.minIdle, _maxIdle);
+    final setting = mechanical ? 'Screw ${(screw * 100).round()}%' : 'Lab ${idle.round()} rpm';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (s.paused)
+          const Text(
+            'Paused · thermodynamics frozen. Resume above, or open Explore to scrub and step through the cycle.',
+            style: TextStyle(color: InkTone.muted),
+          )
+        else if (s.stalled)
+          InkWell(
+            onTap: _openSettings,
+            child: const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: Row(spacing: 8, children: [
+                Icon(Icons.warning_amber, color: InkTone.warning),
+                Expanded(child: Text('Stalled. Brake released. Press Start to retry. Open the idle screw if it stalls at idle.')),
+                Icon(Icons.tune, color: InkTone.accent),
+              ]),
+            ),
+          )
+        else if (_dyno.pulling)
+          TextButton(
+            onPressed: () {
+              if (_scroll.hasClients) _scroll.jumpTo(0);
+              setState(() {
+                _page = _Page.test;
+                _testTab = _TestTab.dyno;
+              });
+              _labelsNotifier.value = false;
+            },
+            child: const Text('Dyno pull active · View run'),
+          ),
+        if (!s.paused && !s.stalled && s.state != 5 && _connected && s.healthWarning != null)
+          InkWell(
+            key: const Key('health-warning'),
+            onTap: _openHealth,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Row(spacing: 6, children: [
+                Icon(
+                  Icons.warning_amber,
+                  size: 18,
+                  color: s.headTempK > 543.15 || s.worstDamage >= 0.6
+                      ? InkTone.stop
+                      : InkTone.warning,
+                ),
+                Expanded(child: Text(s.healthWarning!)),
+                const Icon(Icons.chevron_right, size: 18, color: InkTone.muted),
+              ]),
+            ),
+          ),
+        if (s.reason >= 11 && s.reason <= 15)
+          InkWell(
+            key: const Key('health-failure'),
+            onTap: _openHealth,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Row(spacing: 8, children: [
+                const Icon(Icons.warning_amber, color: InkTone.stop),
+                Expanded(
+                  child: Text('Engine failed: ${s.reasonName}. Rebuild in Build to clear the damage.'),
+                ),
+                const Icon(Icons.chevron_right, color: InkTone.muted),
+              ]),
+            ),
+          )
+        else if (s.reason != 0 && !s.stalled)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Row(spacing: 6, children: [
+              if (s.reason == 9)
+                const Icon(Icons.info_outline, color: InkTone.muted, size: 18)
+              else
+                const Icon(Icons.warning_amber, color: InkTone.warning, size: 18),
+              Expanded(child: Text(s.reason == 9 ? s.reasonName : 'Reason: ${s.reasonName}')),
+            ]),
+          ),
+        if (!s.active && s.state == 0 && !s.paused)
+          const Padding(
+            padding: EdgeInsets.only(top: 4, bottom: 2),
+            child: Text(
+              'Press Start to crank the engine, then pull the throttle grip above. '
+              'Explore shows how the cycle works; Build fits geometry and tune; Test measures.',
+              style: TextStyle(color: InkTone.muted, fontSize: 12),
+            ),
+          ),
+        Divider(key: _settings, height: 1),
+        if (!s.paused) ...[
+          if (s.mechanicalIdle != null) ...[
+            const SectionTitle('Idle control'),
+            Row(spacing: 6, children: [
+              Expanded(child: _choice('Mechanical', mechanical, () => _setIdle(true, screw))),
+              Expanded(child: _choice('Lab governor', !mechanical, () => _setIdle(false, screw))),
+            ]),
+            Text(setting, style: const TextStyle(color: InkTone.muted, fontSize: 12)),
+          ],
+          if (mechanical) _screw(screw) else _labTarget(idle),
+          const SizedBox(height: 8),
+        ],
+        if (_connected && !s.paused) ...[
+          const SectionTitle('Starting system'),
+          StartReadings(state: s),
+        ],
+        if (!s.isTwoStroke)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              'Four-stroke reference · ${s.displacementCc.toStringAsFixed(1)} cc single',
+              style: const TextStyle(color: InkTone.muted, fontSize: 12),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _screw(double value) {
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Row(children: [
+        Expanded(child: Text('Idle screw · ${(value * 100).round()}%')),
+        TextButton(
+          onPressed: _connected ? () => _setIdle(true, .5) : null,
+          child: const Text('Nominal'),
+        ),
+      ]),
+      Slider(
+        key: const Key('idle-screw'),
+        value: value,
+        divisions: 100,
+        semanticFormatterCallback: (v) => '${(v * 100).round()}% of idle screw range',
+        onChanged: _connected ? (v) => setState(() => _dragScrew = v) : null,
+        onChangeEnd: (v) => _setIdle(true, v),
+      ),
+      const Text('Fixed air opening. Slide right to open. Nominal is 50% of the adjustment range.',
+          style: TextStyle(color: InkTone.muted)),
+    ]);
+  }
+
+  Widget _labTarget(double value) {
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      SectionTitle('Lab target · ${value.round()} rpm'),
+      Slider(
+        key: const Key('lab-target'),
+        min: _state.minIdle,
+        max: _maxIdle,
+        divisions: ((_maxIdle - _state.minIdle) / 50).round().clamp(1, 1000),
+        value: value,
+        semanticFormatterCallback: (v) => '${v.round()} rpm',
+        onChanged: _connected ? (v) => setState(() => _dragIdle = v) : null,
+        onChangeEnd: _commitIdle,
+      ),
+      Text(_state.active ? 'Governor adjusts airflow to hold idle speed.' : 'Staged for the next start.',
+          style: const TextStyle(color: InkTone.muted)),
+    ]);
+  }
+
+  // --- Explore workspace ----------------------------------------------------
+
+  String? _focusLabel(EngineControlsState s) =>
+      s.isTwoStroke && s.cylinders > 1 ? 'C${s.focusCylinder + 1}' : null;
+
+  Widget _focusChips() {
+    final s = _state;
+    if (!s.isTwoStroke || s.cylinders <= 1) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Wrap(spacing: 6, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+        const Text('Focus', style: TextStyle(color: InkTone.muted, fontSize: 12)),
+        _choice('All', _focusAll, () => _selectFocus(null), key: const Key('focus-all')),
+        for (var i = 0; i < s.cylinders; i++)
+          _choice('C${i + 1}', !_focusAll && s.focusCylinder == i,
+              () => _selectFocus(i), key: Key('focus-c${i + 1}')),
+      ]),
+    );
+  }
+
+  Widget _subTabs<T>(List<T> values, List<String> labels, T current,
+      ValueChanged<T> onSelect, String prefix) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          for (var i = 0; i < values.length; i++)
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                child: _choice(
+                  labels[i],
+                  current == values[i],
+                  () => onSelect(values[i]),
+                  key: Key('$prefix-${labels[i].toLowerCase()}'),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _explore(double gripHeight) {
     final s = _state;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        _focusChips(),
+        Wrap(spacing: 5, runSpacing: 4, children: [
+          for (final mode in _modes)
+            _choice(
+              _modeLabels[mode]!,
+              _mode == mode,
+              () => _applyMode(mode),
+              key: Key('mode-${mode.name}'),
+            ),
+        ]),
+        const SizedBox(height: 4),
+        Text(_modeNote(s), style: const TextStyle(color: InkTone.muted, fontSize: 12)),
+        const SizedBox(height: 7),
+        _subTabs(_ExploreTab.values, _exploreLabels, _exploreTab,
+            (tab) {
+              if (_scroll.hasClients) _scroll.jumpTo(0);
+              setState(() => _exploreTab = tab);
+            }, 'explore'),
+        switch (_exploreTab) {
+          _ExploreTab.guide => _guide(),
+          _ExploreTab.trace => _trace(),
+          _ExploreTab.layers => _layers(),
+          _ExploreTab.readings => Inspection(
+              state: s,
+              subject: _focusLabel(s),
+              showHealth: false,
+              showPerformance: false,
+            ),
+        },
+      ],
+    );
+  }
+
+  Widget _guide() {
+    final s = _state;
+    final g = guidanceFor(s);
+    final focus = _focusLabel(s);
+    final part = _isolatedPart;
+    final canStep = _connected && !_dyno.pulling;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: InkTone.bed,
+            border: Border.all(color: InkTone.edge),
+            borderRadius: const BorderRadius.all(Radius.circular(4)),
+          ),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(spacing: 6, children: [
+              Expanded(child: Text(g.phase,
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15))),
+              if (s.paused)
+                Flexible(
+                  child: FittedBox(
+                    alignment: Alignment.centerRight,
+                    fit: BoxFit.scaleDown,
+                    child: const Text('Paused · geometry preview',
+                        style: TextStyle(color: InkTone.warning, fontSize: 11)),
+                  ),
+                ),
+            ]),
+            const SizedBox(height: 3),
+            Text(g.detail, style: const TextStyle(color: InkTone.muted, fontSize: 12)),
+            const SizedBox(height: 6),
+            Text('Next · ${g.nextLabel}', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
+            const SizedBox(height: 6),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: FilledButton(
+                key: const Key('step-next'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: InkTone.accent,
+                  foregroundColor: InkTone.bed,
+                  minimumSize: const Size(48, 36),
+                  shape: keyShape,
+                ),
+                onPressed: canStep ? () => _stepTo(g.targetAngle) : null,
+                child: FittedBox(fit: BoxFit.scaleDown, child: Text(g.stepLabel)),
+              ),
+            ),
+            if (_dyno.pulling)
+              const Padding(
+                padding: EdgeInsets.only(top: 4),
+                child: Text('Stepping is locked during a dyno pull.', style: TextStyle(color: InkTone.muted, fontSize: 11)),
+              ),
+          ]),
+        ),
+        if (s.isTwoStroke && s.cylinders > 1) ...[
+          const SizedBox(height: 6),
+          Text(
+            _focusAll
+                ? 'Showing all ${s.cylinders} cylinders on one crankshaft. Guide follows C${s.focusCylinder + 1} at '
+                    '${s.focusedAngle.round()}° local (${s.angleDeg.floor()}° shaft). Choose C1–C${s.cylinders} to change focus.'
+                : '$focus at ${s.focusedAngle.round()}° local · ${s.angleDeg.floor()}° shaft. '
+                    'Even firing every ${(360 / s.cylinders).round()}°. Focus changes inspection, trace and camera only.',
+            style: const TextStyle(color: InkTone.muted, fontSize: 12),
+          ),
+        ],
+        const SizedBox(height: 6),
+        Row(spacing: 6, children: [
+          Expanded(child: _choice(s.paused ? 'Resume' : 'Pause', false,
+              _connected ? () => _send('setPaused', {'paused': !s.paused}) : null)),
+          Expanded(child: FittedBox(
+            alignment: Alignment.centerRight,
+            fit: BoxFit.scaleDown,
+            child: Text(
+              s.paused ? '${_angle.floor()}° · geometry only' : 'Live · ${s.actualRpm.round()} rpm',
+              style: const TextStyle(color: InkTone.muted, fontSize: 12),
+            ),
+          )),
+        ]),
+        if (s.paused) ...[
+          const SizedBox(height: 4),
+          _pose(),
+          const Text(
+            'Paused pose is geometry only: pressure, combustion and wear stay frozen. '
+            'Resume restores the real state.',
+            style: TextStyle(color: InkTone.muted, fontSize: 12),
+          ),
+        ] else
+          const Padding(
+            padding: EdgeInsets.only(top: 4, bottom: 2),
+            child: Text(
+              'Pause to freeze the crank and scrub, or step to the next event. Stepping pauses first and '
+              'leaves the real engine state ready for Resume.',
+              style: TextStyle(color: InkTone.muted, fontSize: 12),
+            ),
+          ),
+        if (part != null && part >= 0 && part < 7) ...[
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: InkTone.selected,
+              border: Border.all(color: InkTone.muted),
+              borderRadius: const BorderRadius.all(Radius.circular(4)),
+            ),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Text('Selected part · ${s.partLabels[part]}',
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+              const SizedBox(height: 3),
+              Text(partRole(s, part), style: const TextStyle(color: InkTone.muted, fontSize: 12)),
+              const SizedBox(height: 4),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  key: const Key('part-show-all'),
+                  onPressed: _connected ? _clearIsolation : null,
+                  child: const Text('Show whole engine'),
+                ),
+              ),
+            ]),
+          ),
+        ],
+        const SectionTitle('Parts · tap to isolate'),
+        Wrap(spacing: 6, runSpacing: 5, children: [
+          for (var i = 0; i < 7; i++)
+            FilterChip(
+              key: Key('part-$i'),
+              label: Text(s.partLabels[i]),
+              selected: part == i,
+              onSelected: !_connected
+                  ? null
+                  : (selected) => selected ? _selectPart(i) : _clearIsolation(),
+            ),
+        ]),
+        const SizedBox(height: 6),
+        Wrap(spacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+          TextButton(
+            key: const Key('part-labels-toggle'),
+            onPressed: () => _setLabels(!_labelsOn),
+            child: Text(_labelsOn ? 'Hide part labels' : 'Show part labels'),
+          ),
+          const Text('Tappable labels sit over the engine view.',
+              style: TextStyle(color: InkTone.muted, fontSize: 12)),
+        ]),
+        const SectionTitle('Playback'),
+        _playback(),
+        const Text(
+          'Playback changes simulation time, not RPM. 1× is real time; slower speeds make each stroke inspectable. '
+          'Leaving Explore never resets, restarts or retunes the engine.',
+          style: TextStyle(color: InkTone.muted, fontSize: 12),
+        ),
+      ],
+    );
+  }
+
+  Widget _pose() {
+    return Row(children: [
+      const Text('Pose'),
+      Expanded(child: Slider(
+        key: const Key('pose'),
+        max: _state.cycleDeg.toDouble(),
+        value: _angle,
+        semanticFormatterCallback: (v) => '${v.round()} degrees',
+        onChanged: _connected ? _preview : null,
+        onChangeEnd: (degrees) {
+          setState(() => _dragAngle = null);
+          _sendPreview(degrees);
+        },
+      )),
+      Text('${_angle.floor()}°'),
+    ]);
+  }
+
+  Widget _trace() {
+    final s = _state;
+    final focus = _focusLabel(s);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (focus != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 5),
+            child: Text(
+              'Trace shows focused cylinder $focus · local ${s.focusedAngle.round()}° · shaft ${s.angleDeg.floor()}°.',
+              style: const TextStyle(color: InkTone.muted, fontSize: 12),
+            ),
+          ),
+        PressureTrace(
+          samples: _connected ? s.pressureTrace : const [],
+          caseSamples: _connected ? s.caseTrace : const [],
+          cycleDeg: s.cycleDeg,
+          paused: s.paused,
+          subject: focus == null ? null : 'Cylinder $focus',
+        ),
+        if (s.isTwoStroke)
+          const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: Text(
+              'Cylinder and crankcase pressure are recorded once per 5° for the focused cylinder. '
+              'Switching focus changes which cylinder is shown, never the simulation.',
+              style: TextStyle(color: InkTone.muted, fontSize: 12),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _layers() {
+    final s = _state;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (s.isTwoStroke && s.mechanicalIdle != null) ...[
+          const SectionTitle('Two-stroke shell'),
+          Row(spacing: 6, children: [
+            for (final assembled in [false, true])
+              Expanded(child: _choice(
+                assembled ? 'Assembled shell' : 'Cutaway shell',
+                s.assembled == assembled,
+                () => _send('setAssembled', {'assembled': assembled}),
+              )),
+          ]),
+        ],
         SectionTitle('Camera · ${s.cameraName}'),
         Wrap(
           spacing: 6,
+          runSpacing: 4,
           children: [
-            for (final (id, name) in cameraPresets.indexed)
+            for (final (id, name) in s.cameraNames.indexed)
               _choice(name, s.cameraPreset == id, () => _send('setCameraPreset', {'preset': id})),
           ],
         ),
         const SectionTitle('Visible parts'),
         Wrap(
           spacing: 6,
+          runSpacing: 4,
           children: [
-            for (final (part, label) in _parts.indexed)
+            for (final (part, label) in s.partLabels.indexed)
               FilterChip(
                 label: Text(label),
                 selected: s.visible(part),
-                onSelected: !_connected ? null : (visible) => _send('setPartVisible', {
-                  'part': part,
-                  'visible': visible,
-                }),
+                onSelected: !_connected ? null : (visible) => _toggleLayerPart(part, visible),
               ),
           ],
         ),
-        SectionTitle('Render quality · ${s.qualityName}'),
-        Wrap(
-          spacing: 6,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            FilterChip(
-              label: const Text('Adaptive res'),
-              selected: !s.resolutionScaleLocked,
-              onSelected: !_connected ? null : (adaptive) => _send('setResolutionScaleLocked', {
-                'locked': !adaptive,
-              }),
-            ),
-            if (!_diagnostics)
-              TextButton(
-                onPressed: () => setState(() => _diagnostics = true),
-                child: const Text('Diagnostics'),
-              ),
-          ],
-        ),
-        if (_diagnostics)
-          MonitoringOverlay(
-            expanded: true,
-            onClose: () => setState(() => _diagnostics = false),
-          ),
         const SizedBox(height: 8),
-        const Text(
-          'Drag to orbit · Two fingers to pan · Pinch to zoom. Use Move to reposition the assembly.\n\n'
-          'Blue shows intake flow, a blue-white flash marks spark, and orange shows heat release and exhaust. '
-          'Gas motion illustrates the single-zone model, not 3D CFD.',
-          style: TextStyle(color: Colors.white70),
+        Text(
+          s.isTwoStroke
+              ? 'Advanced layer switches. Prefer the view modes above for guided inspection.\n\n'
+                    'Blue shows crankcase mixture, cyan reed intake, teal transfer flow and orange exhaust. '
+                    'A blue-white flash marks spark; orange glow shows heat release. The cutaway and gas motion '
+                    'illustrate the single-zone model, not 3D CFD.'
+              : 'Advanced layer switches. Prefer the view modes above for guided inspection.\n\n'
+                    'Blue shows intake flow, a blue-white flash marks spark, and orange shows heat release and exhaust. '
+                    'Gas motion illustrates the single-zone model, not 3D CFD.',
+          style: const TextStyle(color: InkTone.muted, fontSize: 12),
+        ),
+        const SizedBox(height: 4),
+        const Text('Graphics quality and controller bindings live in Settings (gear in the bottom bar).',
+            style: TextStyle(color: InkTone.muted, fontSize: 12)),
+      ],
+    );
+  }
+
+  Widget _playback() {
+    return Row(spacing: 4, children: [
+      for (final entry in _speeds.entries)
+        Expanded(child: _choice(
+          entry.value,
+          (_state.timeScale - entry.key).abs() < .0001,
+          () => _send('setTimeScale', {'scale': entry.key}),
+        )),
+    ]);
+  }
+
+  // --- Build workspace ------------------------------------------------------
+
+  Widget _build() {
+    final s = _state;
+    if (!_connected) return const Text('Waiting for engine measurements…');
+    final draftName = workshopBuildName(_library, _config, _tune);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SectionTitle('Engine · ${s.isTwoStroke ? (s.cylinders > 1 ? '${s.cylinders} × ${s.displacementCc.toStringAsFixed(1)} = ${s.totalDisplacementCc.toStringAsFixed(1)} cc' : '${s.displacementCc.toStringAsFixed(1)} cc') : '${s.displacementCc.toStringAsFixed(1)} cc'}'),
+        Row(spacing: 6, children: [
+          for (final (id, label) in [(1, 'Two-stroke'), (0, 'Four-stroke')])
+            Expanded(child: _choice(label, s.engineId == id,
+                s.engineIsAvailable(id) ? () => _selectEngine(id) : null)),
+        ]),
+        const SizedBox(height: 4),
+        if (s.isTwoStroke) ...[
+          WorkshopPanel(
+            geometryEditor: _configEditor(s),
+            onPageChanged: () { if (_scroll.hasClients) _scroll.jumpTo(0); },
+            geometry: _config,
+            tune: _tune,
+            library: _library,
+            onLibrary: (value) => _saveWorkshop(library: value),
+            onLoad: _stage,
+            onTune: (tune) => _stage(_config, tune),
+          ),
+          Text('Applied · ${workshopBuildName(_library, s.configValues, _appliedTune)}',
+              style: const TextStyle(color: InkTone.muted)),
+          if (_configDirty) ...[
+            Text('Draft · $draftName · Apply stops engine',
+                style: const TextStyle(color: InkTone.warning)),
+            if (MediaQuery.sizeOf(context).width < 1180 || MediaQuery.sizeOf(context).height < 560)
+              DraftComparison(_snapshot),
+          ],
+        ] else
+          _fourStrokeConfig(s),
+        const SizedBox(height: 10),
+        const SectionTitle('Rebuild'),
+        Text(
+          'Condition · ${s.healthSummary}${s.isTwoStroke && s.cylinders > 1 ? ' · each cylinder keeps its own wear and damage' : ''}. '
+          'Rebuild clears wear, fouling and damage and removes the bench fault. Geometry and tune are kept.',
+          style: const TextStyle(color: InkTone.muted, fontSize: 12),
+        ),
+        const SizedBox(height: 6),
+        OutlinedButton.icon(
+          key: const Key('build-rebuild'),
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size(48, 48),
+            foregroundColor: InkTone.ink,
+            side: const BorderSide(color: InkTone.edge),
+            shape: keyShape,
+          ),
+          onPressed: _connected ? _confirmRebuild : null,
+          icon: const Icon(Icons.build_outlined, size: 18),
+          label: const Text('Rebuild engine…', style: TextStyle(fontWeight: FontWeight.w600)),
         ),
       ],
     );
   }
+
+  Widget _configEditor(EngineControlsState s) {
+    final c = _config;
+    final fitted = s.configValues;
+    PrecisionReel reel(String id, String label, String unit, double value, double applied,
+        double min, double max, EngineConfigValues Function(double) edit,
+        {double step = .01, int decimals = 2, String? description}) => PrecisionReel(
+      key: Key('config-$id'), label: label, unit: unit, value: value, applied: applied,
+      min: min, max: max, step: step, decimals: decimals, description: description,
+      onChanged: (v) => _editConfig(edit(v)),
+    );
+    final shapeStock = sameGeometryShape(c, const EngineConfigValues());
+    final configLabel = shapeStock
+        ? 'Stock${c.cylinders > 1 ? ' × ${c.cylinders}' : ''}'
+        : 'Custom${c.cylinders > 1 ? ' × ${c.cylinders}' : ''}';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SectionTitle('Cylinders'),
+        Row(spacing: 4, children: [
+          for (var n = configCylindersMin; n <= configCylindersMax; n++)
+            Expanded(
+              child: _choice(
+                '$n',
+                c.cylinders == n,
+                () => _editConfig(c.copyWith(cylinders: n)),
+                key: Key('config-cylinders-$n'),
+              ),
+            ),
+        ]),
+        Text(
+          c.cylinders > 1
+              ? '${c.cylinders} identical cylinders on one crankshaft · ${c.displacementCc.toStringAsFixed(2)} × ${c.cylinders} = '
+                  '${c.totalDisplacementCc.toStringAsFixed(2)} cc · even firing every ${_trimmed(360 / c.cylinders, 1)}°'
+              : 'Single cylinder. Each added cylinder shares the crankshaft and fires evenly every 360°/N.',
+          style: const TextStyle(color: InkTone.muted, fontSize: 12),
+        ),
+        const SizedBox(height: 2),
+        InstrumentGrid(children: [
+          reel('bore', 'Bore', 'mm', c.bore, fitted.bore, configBoreMin, configBoreMax,
+              (v) => _config.copyWith(bore: v)),
+          reel('stroke', 'Stroke', 'mm', c.stroke, fitted.stroke, configStrokeMin, configStrokeMax,
+              (v) => _config.copyWith(stroke: v)),
+          reel('rod', 'Rod length', 'mm', c.rod, fitted.rod, configRodMin, c.maxRod,
+              (v) => _config.copyWith(rod: v)),
+          reel('compression', 'Compression', ':1', c.compression, fitted.compression,
+              configCompressionMin, configCompressionMax, (v) => _config.copyWith(compression: v)),
+          reel('exhaust', 'Exhaust', '° ATDC', c.exhaustTiming, fitted.exhaustTiming,
+              configExhaustMin, configExhaustMax, (v) => _config.copyWith(exhaustTiming: v)),
+          reel('transfer', 'Transfer', '° ATDC', c.transferTiming, fitted.transferTiming,
+              c.minTransfer, configTransferMax, (v) => _config.copyWith(transferTiming: v)),
+          reel('reed', 'Reed stop', 'mm', c.reedLift, fitted.reedLift, configReedMin, configReedMax,
+              (v) => _config.copyWith(reedLift: v)),
+          reel('mps', 'MPS limit', 'm/s', c.maxMeanPistonSpeed, fitted.maxMeanPistonSpeed,
+              configMpsMin, configMpsMax, (v) => _config.copyWith(maxMeanPistonSpeed: v),
+              step: .5, decimals: 1,
+              description: 'Mean piston speed ceiling; the rev limiter follows the stroke.'),
+          reel('pipe', 'Pipe length', 'mm', c.pipeLength, fitted.pipeLength,
+              0, configPipeMax, (v) => _config.copyWith(pipeLength: v),
+              step: 5, decimals: 0,
+              description: '0 = automatic tuned length. Otherwise 300–1800 mm from exhaust face to baffle midpoint.'),
+          InstrumentField(label: 'Displacement   cc', readOnly: true,
+            changed: fitted.displacementCc != c.displacementCc || fitted.cylinders != c.cylinders,
+            child: FittedBox(fit: BoxFit.scaleDown, child: Text(
+              c.cylinders > 1 ? c.totalDisplacementCc.toStringAsFixed(2) : c.displacementCc.toStringAsFixed(2),
+              key: const Key('draft-displacement'),
+              style: instrumentStyle.copyWith(fontSize: 13, fontWeight: FontWeight.w600)))),
+        ]),
+        const Text('Drag to scrub · Tap to type · 0.01 mm', style: TextStyle(color: InkTone.muted, fontSize: 11)),
+        SectionTitle('Two-stroke configuration · $configLabel'),
+        Row(spacing: 4, children: [
+          for (final preset in enginePresets)
+            Expanded(child: _choice(preset.name, sameGeometryShape(c, preset.values),
+                () => _stagePreset(preset))),
+        ]),
+        const SectionTitle('Derived geometry'),
+        Readings({
+          'Displacement': '${c.displacementCc.toStringAsFixed(2)} cc',
+          if (c.cylinders > 1)
+            'Total displacement': '${c.totalDisplacementCc.toStringAsFixed(2)} cc (${c.cylinders} × ${c.displacementCc.toStringAsFixed(2)})',
+          'Clearance volume': '${c.clearanceCc.toStringAsFixed(2)} cc per cylinder',
+          'Trapped compression': '${c.trappedCompression.toStringAsFixed(2)}:1',
+          'Exhaust duration': '${_trimmed(c.exhaustDuration, 2)}°',
+          'Transfer duration': '${_trimmed(c.transferDuration, 2)}°',
+          'Port gap': '${_trimmed(c.portGap, 2)}°',
+          'Rod / stroke': c.rodRatio.toStringAsFixed(3),
+          'Pin depth': '${c.pinDepthMm.toStringAsFixed(2)} mm',
+          'Crown height': '${c.crownY.toStringAsFixed(2)} mm',
+          'Piston height': '${c.pistonHeightMm.toStringAsFixed(2)} mm',
+          'Chamber height': '${c.chamberHeightMm.toStringAsFixed(3)} mm',
+          'Outer shell': c.fullShell ? 'Full procedural rebuild' : 'Reference casting',
+          'Rev limit': '${c.cutRpm.round()} rpm at ${c.maxMeanPistonSpeed.toStringAsFixed(1)} m/s',
+          'Pipe tuned length': c.pipeIsAuto
+              ? '${c.resolvedPipeLengthMm.round()} mm (auto)'
+              : '${c.resolvedPipeLengthMm.round()} mm',
+          'Pipe resonance': '${c.pipePeakRpm.round()} rpm · total ${c.pipeTotalMm.round()} mm',
+          'Chamber diameters': 'H ${c.pipeHeaderDiameterMm.toStringAsFixed(1)} · '
+              'B ${c.pipeBellyDiameterMm.toStringAsFixed(1)} · '
+              'S ${c.pipeStingerDiameterMm.toStringAsFixed(1)} mm',
+        }),
+        const Text(
+          'Longer rods and more stroke raise the crown above 160 mm to keep at least 18 mm pin depth. '
+          'Bore over 58 mm, stroke over 64 mm or a raised crown rebuilds the oversize outer shell. '
+          'Transfer opens at least 12° after exhaust. Pipe length 0 auto-tunes to 78% of the '
+          'mean-piston-speed rev ceiling; a shorter pipe peaks higher. Cylinder count and pipe '
+          'are staged with the geometry until Apply.',
+          style: TextStyle(color: InkTone.muted, fontSize: 12),
+        ),
+        const SizedBox(height: 10),
+        const Text('Apply stops the engine and fits the draft geometry, cylinder count and tune. Wear and damage are kept per cylinder.',
+            style: TextStyle(color: InkTone.muted, fontSize: 12)),
+      ],
+    );
+  }
+
+  Widget _draftActions() => Row(spacing: 6, children: [
+        Expanded(flex: 2, child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft,
+          child: Text(_dyno.pulling ? 'Pull active · Locked' : _configDirty
+            ? 'Draft / ${_snapshot.differences.length} · Apply stops'
+            : 'Fitted / ${_config.totalDisplacementCc.toStringAsFixed(2)} cc',
+            style: TextStyle(fontSize: 12, color: _configDirty ? InkTone.warning : InkTone.muted)))),
+        Expanded(
+          child: SizedBox(
+            height: 36,
+            child: FilledButton(
+              key: const Key('config-apply'),
+              style: FilledButton.styleFrom(
+                backgroundColor: InkTone.accent,
+                foregroundColor: InkTone.bed,
+                disabledBackgroundColor: InkTone.key,
+                disabledForegroundColor: InkTone.muted,
+                shape: keyShape,
+              ),
+              onPressed: _connected && _configDirty && !_dyno.pulling ? _applyConfig : null,
+              child: const FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text('Apply', style: TextStyle(fontWeight: FontWeight.w700)),
+              ),
+            ),
+          ),
+        ),
+        Expanded(
+          child: SizedBox(
+            height: 36,
+            child: OutlinedButton(
+              key: const Key('config-reset'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: InkTone.ink,
+                side: const BorderSide(color: InkTone.edge),
+                shape: keyShape,
+              ),
+              onPressed: _connected && _configDirty ? _resetConfig : null,
+              child: const FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text('Reset', style: TextStyle(fontWeight: FontWeight.w600)),
+              ),
+            ),
+          ),
+        ),
+      ]);
+
+  Widget _fourStrokeConfig(EngineControlsState s) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SectionTitle('Four-stroke geometry'),
+        Readings({
+          'Bore × stroke': '${_trimmed(s.boreMm, 2)} × ${_trimmed(s.strokeMm, 2)} mm',
+          'Rod length': '${_trimmed(s.rodMm, 2)} mm',
+          'Displacement': '${s.displacementCc.toStringAsFixed(2)} cc',
+          'Compression': '${s.compression.toStringAsFixed(2)}:1 assumed',
+        }),
+        const SizedBox(height: 4),
+        const Text(
+          'The four-stroke is a single-cylinder reference assembly. Parameter configuration and '
+          'cylinder count apply to the two-stroke.',
+          style: TextStyle(color: InkTone.muted, fontSize: 12),
+        ),
+        if (s.engineIsAvailable(1))
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              onPressed: _connected ? () => _selectEngine(1) : null,
+              child: const Text('Configure two-stroke'),
+            ),
+          ),
+        if (!s.configStock)
+          Text(
+            'Staged two-stroke configuration: ${_trimmed(s.configBore, 2)} × '
+            '${_trimmed(s.configStroke, 2)} mm, ${s.configCompression.toStringAsFixed(2)}:1'
+            '${s.configCylinders > 1 ? ', ${s.configCylinders} cylinders' : ''}.',
+            style: const TextStyle(color: InkTone.muted, fontSize: 12),
+          ),
+      ],
+    );
+  }
+
+  // --- Test workspace -------------------------------------------------------
+
+  Widget _test(double gripHeight) {
+    if (!_connected && _testTab == _TestTab.dyno) {
+      return const Text('Waiting for engine measurements…');
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _subTabs(_TestTab.values, _testLabels, _testTab,
+            (tab) {
+              if (_scroll.hasClients) _scroll.jumpTo(0);
+              setState(() => _testTab = tab);
+            }, 'test'),
+        switch (_testTab) {
+          _TestTab.dyno => !_connected
+              ? const Text('Waiting for engine measurements…')
+              : DynoPanel(
+                  state: _state,
+                  dyno: _dyno,
+                  buildName: workshopBuildName(_library, _state.configValues, _appliedTune),
+                  savedRun: _savedRun,
+                  draftPending: _configDirty,
+                  initialLoad: _pullLoad,
+                  onLoadChanged: (value) => _pullLoad = value,
+                  initialConditions: _pullConditions,
+                  onConditions: (value) => _pullConditions = value,
+                  onSaveRun: (value) => _saveWorkshop(reference: value),
+                  onPull: (active, nm) => _send('setPull', {'active': active, 'nm': nm}),
+                  onBrake: (nm) => _send('setBrake', {'nm': nm}),
+                  throttle: Throttle(
+                    channel: _controls,
+                    epoch: _state.throttleEpoch,
+                    opening: _state.throttleOpening,
+                    enabled: _state.throttleEpoch >= 0 && !_dyno.pulling,
+                    height: gripHeight,
+                  ),
+                ),
+          _TestTab.health => _healthTab(),
+          _TestTab.faults => _faultsTab(),
+          _TestTab.device => _deviceTab(),
+        },
+      ],
+    );
+  }
+
+  Widget _healthTab() {
+    final s = _state;
+    if (!_connected) return const Text('Waiting for engine measurements…');
+    final focus = _focusLabel(s);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _focusChips(),
+        HealthPanel(
+          state: s,
+          subject: focus,
+          rebuildLabel: 'Go to Build to rebuild',
+          onRebuild: _connected ? () => _select(_Page.build) : null,
+        ),
+        if (s.isTwoStroke && s.cylinders > 1) ...[
+          const SectionTitle('All cylinders'),
+          for (var i = 0; i < s.cylinderReadings.length; i++)
+            InkWell(
+              key: Key('health-cylinder-$i'),
+              onTap: _connected ? () => _selectFocus(i) : null,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 5),
+                child: Row(spacing: 6, children: [
+                  SizedBox(width: 26, child: Text('C${i + 1}',
+                      style: TextStyle(fontWeight: FontWeight.w700,
+                          color: s.focusCylinder == i ? InkTone.accent : InkTone.ink))),
+                  Expanded(child: Text(
+                    '${s.cylinderReadings[i].angleDeg.round()}° · '
+                    '${s.cylinderReadings[i].temperatureK.round()} K · '
+                    'wear ${(s.cylinderReadings[i].wear * 100).round()}% · '
+                    'damage ${(s.cylinderReadings[i].worstDamage * 100).round()}%',
+                    style: const TextStyle(color: InkTone.muted, fontSize: 12),
+                  )),
+                ]),
+              ),
+            ),
+          const Text(
+            'Health gauges above show the focused cylinder. Damage and wear are kept per cylinder slot '
+            'across cylinder-count changes and cleared only by Rebuild.',
+            style: TextStyle(color: InkTone.muted, fontSize: 12),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _faultsTab() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SectionTitle('Bench fault'),
+        _faultSelector(),
+        const SizedBox(height: 6),
+        Text(
+          _state.fault == 0
+              ? 'No fault injected. Choose a fault to reproduce starting, mixture, cooling or wear symptoms.'
+              : 'Injected fault: ${_faults[_state.fault.clamp(0, _faults.length - 1)]}. '
+                  'Cold reset restores a cold engine without clearing stored damage.',
+          style: const TextStyle(color: InkTone.muted, fontSize: 12),
+        ),
+        if (_state.reason != 0)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text('Last stop reason: ${_state.reasonName}',
+                style: const TextStyle(color: InkTone.muted, fontSize: 12)),
+          ),
+      ],
+    );
+  }
+
+  Widget _deviceTab() {
+    final snapshot = _rawControls;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (snapshot != null)
+          PerformanceReadings(snapshot)
+        else
+          const Text('Waiting for device measurements…'),
+        const SizedBox(height: 8),
+        if (_diagnostics)
+          MonitoringOverlay(
+            expanded: true,
+            onClose: () => setState(() => _diagnostics = false),
+          )
+        else
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton(
+              key: const Key('show-diagnostics'),
+              onPressed: () => setState(() => _diagnostics = true),
+              child: const Text('Show diagnostics'),
+            ),
+          ),
+        const SizedBox(height: 8),
+        const Text(
+          'Simulation runs on a fixed clock independent of the renderer. Adaptive resolution changes only '
+          'drawing detail; combustion is never skipped for display speed.',
+          style: TextStyle(color: InkTone.muted, fontSize: 12),
+        ),
+      ],
+    );
+  }
+
+  Widget _faultSelector() {
+    final fault = _state.fault;
+    return Row(spacing: 8, children: [
+      Expanded(child: DropdownButton<int>(
+        isExpanded: true,
+        value: fault >= 0 && fault < _faults.length ? fault : null,
+        hint: const Text('Fault'),
+        style: Theme.of(context).textTheme.bodyMedium,
+        selectedItemBuilder: (context) => [
+          for (final name in _faults)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: FittedBox(fit: BoxFit.scaleDown, child: Text('Fault: $name')),
+            ),
+        ],
+        items: [
+          for (final (id, name) in _faults.indexed)
+            DropdownMenuItem(value: id, child: FittedBox(fit: BoxFit.scaleDown, child: Text(name))),
+        ],
+        onChanged: !_connected ? null : (fault) {
+          if (fault != null) _send('setFault', {'fault': fault});
+        },
+      )),
+      Flexible(
+        child: TextButton(
+          onPressed: !_connected ? null : () => _send('resetCold'),
+          child: const FittedBox(fit: BoxFit.scaleDown, child: Text('Cold reset')),
+        ),
+      ),
+    ]);
+  }
+
+  Widget _choice(String label, bool selected, VoidCallback? choose, {Key? key}) =>
+      ConsoleChoice(label, key: key, selected: selected, onPressed: _connected ? choose : null);
 }
