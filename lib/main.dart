@@ -8,6 +8,7 @@ import 'native/engine_renderer_view.dart';
 import 'ui/bench_specs.dart';
 import 'ui/camera_controls.dart';
 import 'ui/console_companion.dart';
+import 'ui/cycle_timeline.dart';
 import 'ui/engine_controls.dart';
 import 'ui/explore_model.dart';
 import 'ui/instruments.dart';
@@ -78,6 +79,7 @@ class _EngineRendererScreenState extends State<EngineRendererScreen> {
   late bool _workbench = widget.initialWorkbench;
   bool _expanded = false;
   bool _cutSliderOpen = false;
+  bool _timelineOpen = true;
   double _lastInsetL = -1, _lastInsetT = -1, _lastInsetR = -1, _lastInsetB = -1;
   final _controlsKey = GlobalKey<EngineControlsPanelState>();
   final _monitor = ValueNotifier<ConsoleSnapshot?>(null);
@@ -152,8 +154,9 @@ class _EngineRendererScreenState extends State<EngineRendererScreen> {
             // operating in full-screen workbench mode.
             if (width > 0 && height > 0) {
               if (_workbench) {
+                final bottomInset = _timelineOpen ? 0.25 : (_cutSliderOpen ? 0.19 : 0.12);
                 WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (mounted) _syncInsets(0.0, 0.05, 0.0, 0.12);
+                  if (mounted) _syncInsets(0.0, 0.05, 0.0, bottomInset);
                 });
               } else {
                 WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -297,7 +300,7 @@ class _EngineRendererScreenState extends State<EngineRendererScreen> {
               ),
               Positioned(
                 right: rail + 8,
-                bottom: (_workbench ? 74.0 : bottom) + 8,
+                bottom: (_workbench ? (_timelineOpen ? 196.0 : (_cutSliderOpen ? 124.0 : 74.0)) : bottom) + 8,
                 child: CameraControls(compact: shortView && !_workbench),
               ),
               if (!_workbench && wide)
@@ -317,7 +320,15 @@ class _EngineRendererScreenState extends State<EngineRendererScreen> {
                     monitor: _monitor,
                     controlsKey: _controlsKey,
                     cutSliderOpen: _cutSliderOpen,
-                    onToggleCut: () => setState(() => _cutSliderOpen = !_cutSliderOpen),
+                    timelineOpen: _timelineOpen,
+                    onToggleCut: () => setState(() {
+                      _cutSliderOpen = !_cutSliderOpen;
+                      if (_cutSliderOpen) _timelineOpen = false;
+                    }),
+                    onToggleTimeline: () => setState(() {
+                      _timelineOpen = !_timelineOpen;
+                      if (_timelineOpen) _cutSliderOpen = false;
+                    }),
                     onOpenPage: _openConsolePage,
                   ),
                 ),
@@ -348,14 +359,18 @@ class _SpatialWorkbenchDock extends StatelessWidget {
     required this.monitor,
     required this.controlsKey,
     required this.cutSliderOpen,
+    required this.timelineOpen,
     required this.onToggleCut,
+    required this.onToggleTimeline,
     required this.onOpenPage,
   });
 
   final ValueNotifier<ConsoleSnapshot?> monitor;
   final GlobalKey<EngineControlsPanelState> controlsKey;
   final bool cutSliderOpen;
+  final bool timelineOpen;
   final VoidCallback onToggleCut;
+  final VoidCallback onToggleTimeline;
   final ValueChanged<int> onOpenPage;
 
   @override
@@ -375,6 +390,18 @@ class _SpatialWorkbenchDock extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (timelineOpen && s != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: CycleTimelineRoll(
+                      state: s,
+                      tune: data!.appliedTune,
+                      compact: true,
+                      onScrubAngle: (deg) => controlsKey.currentState?.scrubAngle(deg),
+                      onHandCrankDelta: (delta) => controlsKey.currentState?.handCrank(delta),
+                      onSetTimeScale: (scale) => controlsKey.currentState?.setTimeScale(scale),
+                    ),
+                  ),
                 if (cutSliderOpen)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 6),
@@ -413,7 +440,9 @@ class _SpatialWorkbenchDock extends StatelessWidget {
                   ),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                    child: Row(spacing: 6, children: [
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(spacing: 4, children: [
                       SizedBox(
                         height: 40,
                         child: FilledButton.icon(
@@ -457,6 +486,19 @@ class _SpatialWorkbenchDock extends StatelessWidget {
                           ),
                         ),
                       Tooltip(
+                        message: 'DAW Timing Roll (cycle chronology)',
+                        child: IconButton(
+                          key: const Key('workbench-timeline-toggle'),
+                          onPressed: onToggleTimeline,
+                          style: IconButton.styleFrom(
+                            shape: keyShape,
+                            backgroundColor: timelineOpen ? InkTone.selected : null,
+                            foregroundColor: timelineOpen ? InkTone.accent : InkTone.ink,
+                          ),
+                          icon: const Icon(Icons.graphic_eq_rounded, size: 19),
+                        ),
+                      ),
+                      Tooltip(
                         message: 'Section cut plane',
                         child: IconButton(
                           key: const Key('workbench-cut-toggle'),
@@ -485,7 +527,12 @@ class _SpatialWorkbenchDock extends StatelessWidget {
                           icon: const Icon(Icons.speed_rounded, size: 19, color: InkTone.accent),
                         ),
                       ),
-                      const Spacer(),
+                      Container(
+                        width: 1,
+                        height: 22,
+                        margin: const EdgeInsets.symmetric(horizontal: 4),
+                        color: InkTone.edge,
+                      ),
                       for (final (idx, label) in const [(0, 'Run'), (1, 'Lab'), (2, 'Build')])
                         TextButton(
                           key: Key('workbench-open-${label.toLowerCase()}'),
@@ -508,6 +555,7 @@ class _SpatialWorkbenchDock extends StatelessWidget {
                         icon: const Icon(Icons.settings_outlined, size: 20, color: InkTone.muted),
                       ),
                     ]),
+                    ),
                   ),
                 ),
               ],

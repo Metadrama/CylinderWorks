@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'console_companion.dart';
+import 'cycle_timeline.dart';
 import 'dyno.dart';
 import 'engine_state.dart';
 import 'explore_model.dart';
@@ -106,6 +107,14 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
   void handCrank(double deltaDeg) {
     if (!_connected) return;
     _send('handCrank', {'deltaDeg': deltaDeg});
+  }
+  void scrubAngle(double degrees) {
+    if (!_connected) return;
+    _sendPreview(degrees);
+  }
+  void setTimeScale(double scale) {
+    if (!_connected) return;
+    _send('setTimeScale', {'scale': scale});
   }
   void isolatePart(int? part) {
     if (part == null) {
@@ -1551,6 +1560,14 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        CycleTimelineRoll(
+          state: s,
+          tune: _appliedTune,
+          compact: false,
+          onScrubAngle: _connected ? _sendPreview : null,
+          onHandCrankDelta: _connected ? handCrank : null,
+        ),
+        const SizedBox(height: 8),
         Container(
           padding: const EdgeInsets.all(10),
           decoration: BoxDecoration(
