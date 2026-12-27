@@ -131,7 +131,7 @@ class ConsoleCompanion extends StatelessWidget {
                   style: TextStyle(color: InkTone.muted, fontSize: 12)),
             Text(
               changes.isEmpty && draft.cylinders == s.cylinders
-                  ? 'Run operates. Explore explains. Build fits. Test measures.'
+                  ? 'Run operates. Lab inspects & measures. Build configures.'
                   : 'Apply in Build to fit the draft. Pulls use the fitted engine.',
               style: const TextStyle(color: InkTone.muted, fontSize: 12),
             ),

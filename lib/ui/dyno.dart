@@ -169,6 +169,7 @@ class DynoPanel extends StatefulWidget {
     this.initialLoad = 2,
     this.onLoadChanged,
     this.draftPending = false,
+    this.onStop,
   });
 
   final EngineControlsState state;
@@ -183,6 +184,7 @@ class DynoPanel extends StatefulWidget {
   final ValueChanged<String>? onConditions;
   final bool draftPending;
   final ValueChanged<String> onSaveRun;
+  final VoidCallback? onStop;
 
   @override
   State<DynoPanel> createState() => _DynoPanelState();
@@ -363,11 +365,22 @@ class _DynoPanelState extends State<DynoPanel> {
         Text(s.isTwoStroke
             ? 'Brake released. Tap Stop to reset, then try a lighter load.'
             : 'Brake released. Restart from Run and try a lighter load.', style: _note)
-      else if (!canStart && !d.pulling)
+      else if (!canStart && !d.pulling) ...[
         Text(!s.isTwoStroke
             ? 'Manual brake and throttle while running. Automatic pulls require the two-stroke.'
             : s.paused ? 'Resume and stop the engine before a pull.'
             : 'Stop the engine to start a 2T pull.', style: _note),
+        if (s.isTwoStroke && !s.paused && widget.onStop != null)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              key: const Key('dyno-stop-engine'),
+              onPressed: widget.onStop,
+              icon: const Icon(Icons.stop_rounded, size: 18),
+              label: const Text('Stop engine'),
+            ),
+          ),
+      ],
       if (s.isTwoStroke && d.pullStatus >= 3)
         SectionTitle('$stage · ${d.pullElapsed.toStringAsFixed(1)} s'
             '${d.pullStatus == 4 && s.reason != 0 ? ' · ${s.reasonName}' : ''}'),

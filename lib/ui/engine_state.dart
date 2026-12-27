@@ -27,7 +27,7 @@ const _reasons = [
   'Knock damage',
   'Over-rev damage',
 ];
-const _qualities = ['Growth', 'Conserve', 'Autophagy'];
+const _qualities = ['High', 'Balanced', 'Low'];
 const cameraPresets = ['Whole', 'Chamber', 'Crank', 'Valvetrain', 'Timing'];
 const cameraPresets2t = ['Whole', 'Chamber', 'Crankcase', 'Reed', 'Ports', 'Pipe'];
 const partLabels4t = ['Crank', 'Rod', 'Piston', 'Housing', 'Valvetrain', 'Gears', 'Gas'];

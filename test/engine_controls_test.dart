@@ -57,8 +57,8 @@ void main() {
     expect(find.text('Cranking'), findsOneWidget);
     await tester.tap(find.text('Pause'));
     await tester.pumpAndSettle();
-    expect(find.text('Pose only'), findsOneWidget);
-    await tester.tap(find.text('Explore'));
+    expect(find.text('Paused'), findsWidgets);
+    await tester.tap(find.text('Lab'));
     await tester.pumpAndSettle();
     expect(find.text('Pose'), findsOneWidget);
     expect(tester.widget<Slider>(find.byKey(const Key('pose'))).max, 720);
@@ -66,9 +66,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(snapshot['rpm'], 0);
     expect(snapshot['paused'], false);
-    await tester.tap(find.text('Test'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('test-faults')));
+    await tester.tap(find.byKey(const Key('lab-what-if')));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Fault: Healthy'));
     await tester.tap(find.text('Fault: Healthy'));

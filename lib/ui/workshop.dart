@@ -466,10 +466,6 @@ class _WorkshopPanelState extends State<WorkshopPanel> {
           if (widget.geometryEditor != null) _tab(null, 'Geometry'),
           _tab(_Pane.tuner, 'Tune'),
           _tab(_Pane.builds, 'Builds (${_builds.length})'),
-          if (index >= 0)
-            InkWell(onTap: () => _show(pages[(index + 1) % pages.length]),
-              child: SizedBox(height: 34, width: 44, child: FittedBox(fit: BoxFit.scaleDown,
-                child: Text('${index + 1}/${pages.length} ›', style: instrumentStyle)))),
         ]),
         if (_open == null && widget.geometryEditor != null) widget.geometryEditor!,
         if (_open == _Pane.tuner) ...[

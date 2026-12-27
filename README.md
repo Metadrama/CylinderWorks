@@ -10,7 +10,7 @@ Current version: **0.13.0** (Android versionCode 2014, ARM64, offline).
 - **Mechanical 3D cutaway** — OpenGL ES renderer with GLB reference assembly, runtime-parametric moving parts, procedural full-shell castings for oversized two-strokes, and procedural expansion chambers.
 - **Two-stroke configuration** — bore, stroke, rod, compression, port timings and reed lift; TZM 150 and 250 MX presets; crank-angle previews before applying.
 - **Expansion chamber & scavenging** — mean-piston-speed rev limiter, automatic or editable tuned pipe length, finite-volume 1D wave solver coupled to the exhaust port, procedural 3D chamber, dimension-matched procedural audio, and pipe-pressure / delivery-ratio / trapped-charge telemetry.
-- **Explore, Build and Test workspaces** — guided cycle steps, part inspection and labels, live readings and traces, saved builds, dyno comparisons, engine health and device diagnostics.
+- **Run, Lab and Build pages, plus a View sheet** — streamlined three-page navigation with `Lab` merging Cycle, Gauges, Dyno, Health (+ Rebuild), and What-if; global `View` sheet for modes, part labels, camera, shell and layers; `Device & simulation` in Settings.
 
 ## Building
 

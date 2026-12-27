@@ -82,7 +82,7 @@ void main() {
     expect(sent.last, 0);
     await touch.up();
     touch = await tester.startGesture(tester.getCenter(strip));
-    await tester.tap(find.text('Explore'));
+    await tester.tap(find.text('Lab'));
     await tester.pump(); // dispose the Run strip before advancing the heartbeat clock
     await tester.pumpAndSettle();
     expect(sent, [.5, 0, .5, 0, .5, 0, .5, 0]);

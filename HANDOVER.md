@@ -72,3 +72,12 @@ Do not overwrite older release files; create new versioned files exclusively.
 
 - Commit `f191ba0` (v0.13.0) and `20a54ae` (v0.3.0 Mechanical Reality checkpoint) are on `origin/master`.
 - In this sandbox, direct `git push` to github.com returned HTTP 502 through the egress proxy; GitHub Git Data API (or the GitHub MCP tools) works, and `http://ghp-ro.alibaba-inc.com/github.com/Metadrama/CylinderWorks.git` provides read-only fetch/ls-remote.
+
+## UI reorganisation (unreleased, branch `ui/run-lab-build`)
+
+- Merged `Explore` + `Test` into **Lab** (`Cycle`, `Gauges`, `Dyno`, `Health`, `What-if`). Bottom nav is now `Run | Lab | Build | [View] [Settings] [Expand]`.
+- Moved view modes, part-label toggle, shell, camera presets and visible parts into a live-updating global **View** bottom sheet (keeps `Cutaway` on first open of `Lab`).
+- Moved `Rebuild engine…` into **Lab → Health** (replacing the bounce from `Health` to `Build → Builds`).
+- Moved `Device & simulation` into **Settings** with a live-updating bottom sheet, added a `Part labels in Lab` toggle in Settings, and renamed `Growth / Conserve / Autophagy` to `High / Balanced / Low`.
+- Collapsed `Starting system` on `Run` while running, added inline `Stop engine` on `Dyno`, folded secondary `Derived geometry` into `More derived values`, and cleaned up internal jargon (`Lab governor` → `Hold rpm`, `Motion` → `Mechanism`, `Flow` → `Gas flow`, `Pose only` → `Paused`).
+- Full map in `docs/UI_MAP.md`. Version intentionally not bumped.
