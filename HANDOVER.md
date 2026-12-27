@@ -1,74 +1,74 @@
-# CylinderWorks — handover notes (2026-12-22)
+# CylinderWorks — handover notes (2026-12-27, v0.13.0)
 
-Repo: `/root/repos/CylinderWorks` (Metadrama/CylinderWorks), branch `master`.
-HEAD `00efb81` == `origin/master`, working tree **clean**.
-Skill with all procedures: `skill_view(name='cylinderworks')` (+ `references/engine-dynamics.md`).
+Repo: `github.com/Metadrama/CylinderWorks`, default branch `master`.
+Local checkout: `/home/admin/workspace/CylinderWorks`, `master` tracking `origin/master`.
+Current version: **0.13.0** (`pubspec.yaml` versionCode 14 / Android versionCode 2014, label `CylinderWorks 0.13.0`).
+Delivery directory: `/home/admin/workspace/`.
 
-## What landed this session
+## What landed in v0.13.0
 
-| commit | subject |
+| area | change |
 |---|---|
-| `f753c14` | Auto-frame camera on the full assembly bounds; frame after asset load |
-| `dd8305c` | Cold start: starter motor cranking, PI governor, rotational inertia + friction |
-| `00efb81` | Fix C ABI get_controls call after FillControls signature change |
+| Rev limit | Mean-piston-speed ceiling (`maxMeanPistonSpeed`, 14–26 m/s, default 21) replaces the old ~5,400 rpm two-stroke cutoff. Stock 11,560 rpm, TZM 150 11,667 rpm, 250 MX 8,750 rpm. Hysteresis, over-rev damage and limiter reason 8. Four-stroke keeps its fixed 4,200 rpm limit. |
+| Exhaust pipe | Quasi-1D finite-volume Euler solver (`ExhaustPipe`, 18–96 cells) with header / diffuser / belly / baffle / stinger, HLL fluxes, wall friction and heat transfer, coupled both ways to the exhaust port through a quasi-steady orifice. Auto tuned length targets 78% of cut rpm; `pipeLength` 0 = auto or 300–1800 mm override. |
+| Scavenging | Return-pulse, pipe pressure, delivery ratio and trapped charge telemetry; reverse exhaust and transfer flow included. |
+| 3D / audio | Procedural expansion chamber built from the same pipe dimensions, slip-joint collar, cone bands, outlet lip; drawn on Ports layer in cutaway/closed modes; fans out for 2–5 cylinders; new **Pipe** camera preset. Audio uses the exact pipe dimensions in a separate linear acoustic chamber model. |
+| UI | Build MPS limit and pipe-length reels, derived rev limit / tuned length / resonance / chamber diameters; Explore live “Exhaust pipe & scavenging” readings; multi-cylinder pipe fanning. |
+| Tests | Powerband validation (`native/tests/powerband_test.cpp`), exact pipe audio checks, chamber visibility/camera checks, MPS/pipe UI tests. |
 
-## Engine model now (the thing just built)
+Earlier v0.4–v0.12 work is also in the repo history: cold start/idle governor, loaded dyno pulls, thermal/wear health, runtime-parametric 2T geometry and full-shell castings, TZM 150 / 250 MX presets, 1–5 inline cylinders on one crankshaft, adaptive rendering, Android/Linux bridges, controller input.
 
-`EngineCore` integrates a 1-DOF shaft ODE: `I·dω/dt = T_drive − (T_coulomb + b·ω)`
-- `I 0.0232 kg·m²`, `T_coulomb 2.2 N·m`, `b 0.002`, `maxTorque_ 12 N·m`, `dt` clamped 0.05 s.
-- `RunState { Stopped, Cranking, Running }`. Starts Stopped, ω=0.
-- Cranking: starter = torque–speed line `6.0·(1 − ω/40)` (rad/s), fires at `crankTime_ >= 0.8 s`.
-- Running: **PI governor** (Kp 2.0, Ki 4.0) on `(target − ω)` → holds exactly, no droop.
-- Setpoint 0 → fuel cut → coast-down under friction → Stopped.
-- `rpm_` is the **setpoint**; `omega_` / `ActualRpm()` is the shaft.
-- `actualRpm` + `state` (0/1/2) ride the controls payload on both platforms; Dart label
-  shows `'${actualRpm} rpm ${stateName}'`.
+## Validation status
 
-Measured in the native harness (`/tmp/core_test2.cpp` against real `engine_core.cpp`):
-- 0 → 99% of 1200 rpm in **1.08 s** (0.8 s cranking)
-- settles **1200.00 rpm** at 10 s; 1200→900 step ~900 after 3 s
-- coast 1200 → 0 in **1.3 s**, then Stopped
+- Flutter: `flutter test --no-pub` — **76 passed**. `flutter analyze --no-pub --no-fatal-infos` — clean except 25 pre-existing `material.dart` deprecation infos.
+- Native optimized suite (`cutaway`, `dyno`, `health`, `cold_start`, `two_stroke`, `throttle`, `engine_audio`, `multi_cylinder`, `powerband`) — all pass.
+- Native ASan/UBSan suite — all 9 pass. Only `multi_cylinder_test.cpp` wall-time limits relax under sanitizers (optimized: 10 s five-cylinder in 2.78 s, 5 s audio in 1.31 s; sanitizer: 25.0 s / 11.3 s).
+- Documented validation in `/home/admin/workspace/docs/PHYSICS.md`: shorter pipe moves peak up, longer moves it down; TZM/250 MX torque–BMEP–trapping hump; limiter recovery; extreme 40×40 L300 and 90×90 L1800 stable.
+- Physical S21 Ultra test of v0.13.0 APK is still operator-tested only.
 
-## Verified on device
+## Build / test commands (offline)
 
-**S21 Ultra (SM_G998B), release APK built on win11, `adb 100.110.147.98:40117`:**
-- fresh launch → **`0 rpm Stopped`**, model auto-framed, **60 fps**
-- slider tap → `565 rpm Running`, then `1167 → 1132 → 1130 rpm Running` (governor holding),
-  crank angle sweeping, all 7 GLBs loaded (logcat).
+```bash
+export ANDROID_HOME=/home/admin/android-sdk
+export ANDROID_SDK_ROOT=/home/admin/android-sdk
+cd /home/admin/workspace/CylinderWorks
+/home/admin/flutter/bin/flutter test --no-pub -r expanded
+/home/admin/flutter/bin/flutter analyze --no-pub --no-fatal-infos
+/home/admin/flutter/bin/flutter build linux --release --no-pub
+/home/admin/flutter/bin/flutter build apk --release --split-per-abi --target-platform android-arm64 --no-pub
+```
 
-**WSA-Next** (win11, serial `127.0.0.1:58526`): installed, reads `0 rpm Stopped` on launch.
+Native tests are built with the source list in `/tmp/cw10-native.sh` (`-pthread -std=c++17 -O3`, or `-O1 -g -fsanitize=address,undefined`). Android build uses the established development debug signing certificate (not a production key). Native files using `-Ofast` need `-fno-fast-math` for finite checks (`cold_start.cpp`, `engine_core.cpp`, `scene_renderer.cpp`, `engine_audio.cpp`, `gltf_model.cpp`, `parametric_2t.cpp`, Android renderer).
 
-Not caught on camera on device: Cranking (0.8 s window vs ~0.3 s screencap latency) and
-coast-down (phone re-locked mid-sequence). Both are deterministic and harness-verified.
+## Delivered artefacts
 
-## Build / sync / install loop (see skill for detail)
+In `/home/admin/workspace/` (not committed to Git):
 
-- win11 checkout `C:\Users\Aminnur\CylinderWorks` is **not a git repo** → sync by
-  `git archive --format=zip -o /tmp/cw_head.zip HEAD`, scp to `C:/Users/Aminnur/cw_head.zip`,
-  `Expand-Archive -Force`.
-- Build: `ssh win11 'cmd /c C:\Users\Aminnur\cwbuild.bat' > /tmp/cwbuild.log 2>&1` then grep
-  the log for `error` (do not trust a tail-only view).
-- Install: `ssh win11 'cmd /c C:\Users\Aminnur\cw_install.bat'` (WSA-Next), or on the S21:
-  `adb -s 100.110.147.98:40117 install -r <apk>` (uninstall first if signature changed).
-- Linux desktop check: `PATH=/opt/flutter/bin:$PATH flutter build linux --debug`, run on
-  `Xvfb :99` (llvmpipe ~6 fps — correctness only, never frame-rate judgement).
-- Push: `git -c credential.helper='store --file=/root/.git-credentials' push origin master`
-  (never echo the token).
+- `CylinderWorks-0.13.0-arm64.apk` — sha256 `5c5afbdd736192a655b1082ab3dc7fb5a6191644eaabf26c730f8e580a3a6d37`
+- `CylinderWorks-0.13.0-preview.png` — 1838×2150 live Linux release captures
+- `CylinderWorks-0.13.0-sound.wav` — 27 s 48 kHz mono PCM16, stock / TZM 150 / 250 MX
+- `docs/PHYSICS.md` — full physics, validation numbers and honest limits
+
+Do not overwrite older release files; create new versioned files exclusively.
+
+## Known limits / intentional behavior
+
+- Stock two-stroke dyno baseline intentionally changed in v0.13: 2 N·m stall pull now holds 2.3685 s / 49 samples (old 1.663 s / 32); 5 N·m load stays on the pipe. Do not compare pre-v0.13 stock runs as if unchanged. Four-stroke unchanged.
+- Pipe geometry fractions, 500 m/s wave speed, 78% ceiling target and loss coefficients are heuristic calibrations for physical trends, not measured data for a named engine.
+- Cylinder is single-zone; pipe is 18–96 cells: no 3D CFD, spatial flame, silencer, airbox or variable wall temperature. Delivery ratio/trapping are model bookkeeping, not measured scavenging efficiency.
+- Audible chamber shares dimensions with the pipe solver but is a linear acoustic model, not the Euler solution.
+- Multi-cylinder pipes are fanned for visibility, not routed plumbing.
+- TZM 150 / 250 MX are user-requested reference dimensions, not manufacturer maps.
+- Android uses the debug certificate.
 
 ## Open / next
 
-- On-device capture of Cranking + coast-down (fast capture path) if it matters.
-- Cam/valve train (`asm_cam_train`) is a static mesh — no valve timing animation yet.
-- No cylinder bore.
-- Pinch/two-finger pan still unverified on device (adb `input` cannot synthesise multi-touch).
+- Install and run `CylinderWorks-0.13.0-arm64.apk` on the S21 Ultra; check thermal throttling, speaker output and touch/controller.
+- Decide whether to create a GitHub tag/release for v0.13.0.
+- Potential future physics work: stronger scavenging model / short-circuiting, richer wave model, calibration against measured traces, silencer/airbox, per-component wear. Keep existing tests and honest limits in sync.
+- `HANDOVER.md` was replaced on 2026-12-27; previous 2026-12-22 notes described only the early cold-start prototype.
 
-## Handover artefacts
+## Git notes
 
-- `/root/apk/PHONE_ADB_STATE.md` — S21 wireless-adb state, pair/connect ports, gotchas.
-- `/root/apk/cw-release.apk` — release APK copied from win11 build.
-- Screens: `/root/apk/cw_s21_f1.png` (launch), `/root/apk/cw_s21_h_strip.png` (running
-  readouts), `/root/apk/cw_s21_evidence.png` (composite).
-- `/tmp/core_test.cpp`, `/tmp/core_test2.cpp`, `/tmp/stub_gltf.cpp` — native harness.
-- Skills updated: `cylinderworks` (S21 verified block + missing list),
-  `android-device-maintenance` (pairing port, single-use code, screen sleep, chat-head,
-  signature mismatch).
+- Commit `f191ba0` (v0.13.0) and `20a54ae` (v0.3.0 Mechanical Reality checkpoint) are on `origin/master`.
+- In this sandbox, direct `git push` to github.com returned HTTP 502 through the egress proxy; GitHub Git Data API (or the GitHub MCP tools) works, and `http://ghp-ro.alibaba-inc.com/github.com/Metadrama/CylinderWorks.git` provides read-only fetch/ls-remote.
