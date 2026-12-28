@@ -97,3 +97,45 @@ Do not overwrite older release files; create new versioned files exclusively.
 - **4-stroke next:** Currently fixed to `assets/3d/cutaway.glb` (60×80 mm, 226.19 cc, 4,200 rpm limit) with no `parametric_4t.cpp`. Decide between hybrid (keep/upgrade `.glb` castings + procedural moving valvetrain/piston/crank) vs. pure procedural C++.
 - **Component layer (top-end slice):** Replace abstract parameters/single wear scalar with real parts (pistons, ring sets, bore classes) and granular service.
 - **Visual/native polish noted in WSA walkthrough:** Tone down cutaway combustion glow (washes out metal while running), and check `Step to TDC →` behaviour while stopped.
+
+---
+
+## v2 Spatial Workbench & 1:1 Physics Lab (branch `v2/spatial-workbench`, 2026-12-28)
+
+Branched off `ui/run-lab-build` (`46b32c2`). Local Windows workspace: `C:\Users\Aminnur\CylinderWorks-ui` (keep `C:\Users\Aminnur\CylinderWorks` untouched).
+
+### What landed so far
+
+| commit | milestone | summary |
+|---|---|---|
+| `92e26e3` | **M0 + M1** | **GL & solver fixes:** Split `GltfModel::Draw()` into explicit opaque then translucent passes + gated `DrawInline` glow on `gas` (fixes orange washout on solid metal); clamped combustion glow (`uCycle.z`) to chamber interior with normal & AO falloff; refreshed `pCyl`/`pCase` after leak orifices in `Exchange2T` (keeping transfer/exhaust overlap symmetry); smooth implicit exponential relaxation on blow-by leaks. **Spatial workbench:** Revived `grid_plane.cpp` as lit studio floor (`25/100 mm` cutting-mat grid + radial contact AO), added `BuildBenchStand2T()` bolted to crankcase lugs (`parametric_2t.cpp`), analytic cavity AO, `SetViewportInsets()` lens-shift framing, full-screen 3D launch (`MainApp(initialWorkbench: true)` in `main()`, default `false` for legacy tests), floating bottom dock (`Start`, `Hand-crank`, GLES 3.0 `uClipPlane` section cut slider, `Run/Lab/Build/View/Settings`), CPU ray-triangle 3D part picking (`GltfModel::Pick` / `PickInline` → `partPicked` → floating Part Card), `EngineControlsPanel` kept mounted via `Offstage` so 73 ms polling never stops. Wired across Android JNI/Kotlin & Linux `desktop_host.cpp`. |
+| `5cb27ed` | **M2** | **Granular parts, elastomers, fluids & shop diagnostics:** Created `native/engine/core/engine_spec.h` (`FuelSpec`, `OilSpec`, `ElastomerSpec`, `GasketSpec`, `TopEndSpec`, `EngineAssemblySpec` with zero-dependency JSON, `ShopDiagnostics`). Updated `MakeGeometry2T(config, baseDeltaMm, headDeltaMm)` for real base/head gasket timing/squish/CR/crankcase shifts. Updated `cold_start.h/.cpp` with dual-node thermal (`pistonTempK` + `headTempK` with `0.55×` skirt / `0.72×` ring `ΔT`), live PTW clearance & ring end-gap, cold/hot/ring-butt seizure (`seizureCause` 1/2/3), ring-pack blow-by & FMEP, fuel RON/ethanol knock & E85 leaning (carb anchored at 14.7), 2T oil displacement/wear/fouling, elastomer crank-seal degradation (NBR vs. Viton vs. Silicone) + bidirectional air-leak orifice, head-gasket torque leak, `ServicePart(0..7)` (incl. `7 = Age +10 h soak`), and `RunDiagnostics()` (cranking WOT compression + closed-TDC leak-down + 2T crankcase pressure hold). Added `native/tests/workbench_physics_test.cpp` and `lib/ui/bench_specs.dart` (`Top-End`, `Seals & Gaskets`, `Fuel & Oil`, `Shop Tools`), linked from bottom dock and 3D Part Card `Specs`. |
+| `47ff6f1` | **DAW Roll** | **Real-time DAW MIDI Timing Roll (`lib/ui/cycle_timeline.dart`):** Replaced static/flashing phase text with a positional multi-lane DAW piano-roll (`CycleTimelineRoll`) for 2T (`0..360°`, `SPARK / POWER / EXHAUST (with Blowdown) / TRANSF / REED / COMPR`) and 4T (`0..720°`, `SPARK / POWER / EXH VLV / INT VLV (showing 360° overlap) / COMPR`). Includes 60 FPS finite per-poll playhead glide + comet trail, live DAW channel-strip meters, pressure waveform backdrop, multi-cylinder polyphonic ghost playheads, 1-tap slow-mo pills (`1× / ¼× / ⅒× / 1/40`), and direct touch scrubbing. Wired into Spatial Workbench (open by default above horizontally scrollable phone-safe dock) and `Lab → Cycle`. Added `test/cycle_timeline_test.dart`. |
+
+### Verification & Pre-Releases
+
+- **Native tests:** `workbench_physics_test` + `dyno_test` + `two_stroke_test` pass (stock dyno baseline bit-for-bit intact: `2.3685 s / 49 samples`). On Windows WinLibs `g++`, pass `-static` to avoid DLL entry-point error `-1073741511`.
+- **Flutter:** `flutter test` — **80/80 passed**. `flutter analyze --no-fatal-infos` — **0 errors, 0 warnings** (pre-existing `material.dart` infos only).
+- **GitHub Pre-Releases (for direct phone download):**
+  - `v2.0.0-alpha.1` (`5cb27ed`): https://github.com/Metadrama/CylinderWorks/releases/tag/v2.0.0-alpha.1 (`CylinderWorks-v2-alpha1-arm64.apk`)
+  - `v2.0.0-alpha.2` (`47ff6f1`): https://github.com/Metadrama/CylinderWorks/releases/tag/v2.0.0-alpha.2 (`CylinderWorks-v2-alpha2-arm64.apk`)
+
+### Windows Toolchain Notes
+
+- Git: `C:\Program Files\Git\cmd\git.exe` (prepend to `$env:PATH`)
+- GitHub CLI: `C:\Program Files\GitHub CLI\gh.exe` (logged in as `Metadrama`)
+- Flutter: `C:\Users\Aminnur\flutter\bin\flutter.bat`
+- Java 21: `$env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-21.0.12.101-hotspot"`
+- Android SDK/NDK: `C:\Users\Aminnur\AppData\Local\Android\Sdk` (NDK `28.2.13676358`)
+- Note: Android `SurfaceView` does not support `BackdropFilter` blur; keep floating overlays alpha-tinted opaque (`Color(0xE6191B1C)`).
+
+### Remaining Roadmap (`v2/spatial-workbench`)
+
+1. **B1.3 — Persistent `workshop.json` v2:** Migrate Android `WorkshopStore` from `SharedPreferences` to atomic `filesDir/workshop.json` (`schemaVersion: 2`) persisting active assembly/rubbers/fluids/wear across restarts on both Android & Linux.
+2. **Milestone 3 (Tracks D + E):**
+   - **D1:** Sub-joint split in `Joint2T` (`Head2`, `Barrel2`, `Liner2`, `Plug2`, `Studs2`, `HeadGasket2`, `BaseGasket2`, `TopRing2`, `SecondRing2`, `WristPin2`, `CrankSealL2/R2`, `Flywheel2`) + animated top-end teardown + visually cut real ring end-gap + color-coded elastomer seals/gaskets + thumb-draggable magneto flywheel.
+   - **D2:** Visual wear/failure cues (spark plug chop porcelain/strap tint from lambda/CHT/fouling; piston crown carbon & seizure scuff tint).
+   - **D3:** Diegetic 3D shop instruments (clip-on degree wheel on crank snout, plug-hole analog compression/leak-down gauge, feeler gauge & solder squish wire).
+   - **E1 + E2:** Interactive Mechanic Rebuild Mode (`lib/rebuild/procedure.dart`) + 4 guided diagnostic & rebuild lessons (*Low Compression/Blow-By*, *NBR Crank Seal Lean Idle*, *High-CR Detonation/RON/Base Gasket*, *Forged 2618 Cold Seizure*).
+3. **Milestone 4 (Track F — Hybrid 4-Stroke):** Keep sculpted `assets/3d/cutaway.glb` outer casting + procedural moving valvetrain (`joints 7..15`), adjustable valve lash, cam degreeing, spring-rate valve float, and 4T firing-TDC (`360°`) leak-down.
+4. **Release Gates:** Run full 10-test native suite under `-O3` and `-fsanitize=address,undefined` on Linux, check S21 Ultra portrait feel on `v2.0.0-alpha.2`, and open/merge the v2 PR when ready.
