@@ -19,6 +19,16 @@ Delivery directory: `/home/admin/workspace/`.
 | Persistence | `workshop.json` schema v2 (atomic, versioned, `.bak` recovery, stale-writer rejection) on Android (`WorkshopStore.kt`) and Linux (`workshop_store.h`): installed 2T config/tune/spec + all five health slots + legacy library/reference migration. `EngineCore::WorkshopState/RestoreWorkshopState` round-trips exactly. |
 | Flutter Build | Staged parts/fluids editor (`lib/ui/parts_editor.dart`, `bench_specs.dart` rewrite): fitted vs. draft comparison, preview (render-only spec cache, never `SetConfig`), one-shot Apply, per-cylinder inspection focus, contextual camera targets on field focus, Repair link. `bench_channel.dart` is the shared command wrapper. |
 
+## Delivered artefacts (alpha.3)
+
+In `/home/admin/workspace/` (not committed to Git):
+
+- `CylinderWorks-2.0.0-alpha.3-arm64.apk` — versionCode 2017, label `CylinderWorks 2 α3`, sha256 `21ba53fa7318b47ba32b0fac43d0b9cd3624761a58882812065625eccc49165a`, signed with the established development debug certificate (sha256 `38bf4e52f18b32f74ccd201087a024e531eeec8c17bfbff4019cc1fa7e519f06`). The Windows-built v2.0.0-alpha.1/2 pre-releases used a different keystore, so one of them must be uninstalled first.
+- `CylinderWorks-2.0.0-alpha.3-preview.png` — six live Linux release captures: workbench, macro ring-gap view, before/after repair report, Build part detail, baseline test, and the wide layout.
+- Local commit `4c3cce2` on `feature/workbench-alpha3`.
+
+Do not overwrite older release files; create new versioned files exclusively.
+
 ## Validation status (alpha.3)
 
 - Flutter: `flutter test --no-pub` — **90/90 passed**; `flutter analyze --no-pub --no-fatal-infos` — 0 errors/warnings (pre-existing `material.dart` deprecation infos only).
