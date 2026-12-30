@@ -26,6 +26,7 @@ In `/home/admin/workspace/` (not committed to Git):
 - `CylinderWorks-2.0.0-alpha.3-arm64.apk` — versionCode 2017, label `CylinderWorks 2 α3`, sha256 `21ba53fa7318b47ba32b0fac43d0b9cd3624761a58882812065625eccc49165a`, signed with the established development debug certificate (sha256 `38bf4e52f18b32f74ccd201087a024e531eeec8c17bfbff4019cc1fa7e519f06`). The Windows-built v2.0.0-alpha.1/2 pre-releases used a different keystore, so one of them must be uninstalled first.
 - `CylinderWorks-2.0.0-alpha.3-preview.png` — six live Linux release captures: workbench, macro ring-gap view, before/after repair report, Build part detail, baseline test, and the wide layout.
 - Local commit `4c3cce2` on `feature/workbench-alpha3`.
+- **Pushed to GitHub:** branch [`feature/workbench-alpha3`](https://github.com/Metadrama/CylinderWorks/tree/feature/workbench-alpha3) (tip `650b5cb`, fast-forward from `v2/spatial-workbench` `9aa4f03`), verified byte-identical to the local tree via a fetch diff.
 
 Do not overwrite older release files; create new versioned files exclusively.
 
@@ -47,7 +48,7 @@ Do not overwrite older release files; create new versioned files exclusively.
 ## Open / next
 
 - S21 Ultra portrait/landscape, thermals, speaker and controller checks of `CylinderWorks-2.0.0-alpha.3-arm64.apk`.
-- Push `feature/workbench-alpha3` to GitHub (sandbox `git push` is blocked; use the Git Data API / another machine) and open a PR against `v2/spatial-workbench` or `master`; decide the alpha.3 GitHub pre-release.
+- Review `feature/workbench-alpha3` on GitHub; fast-forward `v2/spatial-workbench` or open a PR, and decide the alpha.3 GitHub pre-release.
 - Later: 4-stroke hybrid top end, more lessons (seal aging, detonation, cold seizure), diegetic shop instruments, calibration against a measured engine.
 
 ---
@@ -126,6 +127,7 @@ Do not overwrite older release files; create new versioned files exclusively.
 
 - Commit `f191ba0` (v0.13.0) and `20a54ae` (v0.3.0 Mechanical Reality checkpoint) are on `origin/master`.
 - In this sandbox, direct `git push` to github.com returned HTTP 502 through the egress proxy; GitHub Git Data API (or the GitHub MCP tools) works, and `http://ghp-ro.alibaba-inc.com/github.com/Metadrama/CylinderWorks.git` provides read-only fetch/ls-remote.
+- 2026-12-31: `feature/workbench-alpha3` pushed via the Git Data API using the stored credential (`api.github.com` resolves; `github.com` does not), replaying the three local commits and verified with a fetch diff.
 
 ## UI reorganisation (unreleased, branch `ui/run-lab-build`, PR #12)
 
