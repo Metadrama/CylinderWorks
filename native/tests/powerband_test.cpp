@@ -332,7 +332,9 @@ void highRevCost() {
     std::printf("5-cylinder high-rpm (%.0f rpm): 2.0 s in %.3f s wall (%.1fx real time)\n",
                 s.ActualRpm(), seconds, 2.0 / std::max(seconds, 1e-9));
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-    assert(seconds < 10.0);
+    // Same five-cylinder-at-high-rpm work the multi_cylinder sanitizer gate
+    // allows 25 s for; measured 10.3 s under ASan on the reference sandbox.
+    assert(seconds < 25.0);
 #else
     assert(seconds < 5.0);
 #endif

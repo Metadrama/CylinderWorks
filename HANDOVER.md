@@ -32,7 +32,7 @@ Do not overwrite older release files; create new versioned files exclusively.
 ## Validation status (alpha.3)
 
 - Flutter: `flutter test --no-pub` — **90/90 passed**; `flutter analyze --no-pub --no-fatal-infos` — 0 errors/warnings (pre-existing `material.dart` deprecation infos only).
-- Native optimized: all 12 suites (`bench_session`, `cold_start`, `cutaway`, `dyno`, `health`, `two_stroke`, `throttle`, `engine_audio`, `multi_cylinder`, `powerband`, `teardown`, `workbench_physics`) — see `bash scripts/test_native.sh`.
+- Native: all 12 suites (`bench_session`, `cold_start`, `cutaway`, `dyno`, `health`, `two_stroke`, `throttle`, `engine_audio`, `multi_cylinder`, `powerband`, `teardown`, `workbench_physics`) pass **both** optimized (`bash scripts/test_native.sh`) and under AddressSanitizer + UndefinedBehaviorSanitizer (`bash scripts/test_native.sh san`). Sanitizer wall-time gates relax only for the five-cylinder simulations (`multi_cylinder` 25 s; `powerband` high-rpm 25 s, measured 10.3 s under ASan).
 - Key numbers: practice 54.50/54.00 → **7.41 bar gauge, 59.3 % leak, 1.851 mm gap**; matched rings → **14.18 bar, 1.5 %, 0.280 mm**; ring-only repair restores compression while preserving unrelated slot damage; `bench_session_test` proves preview isolation, blocked starts/pulls during teardown, finish-only commit, cancel-restore and exact restart round-trip.
 - Linux debug app driven under Xvfb through launch → Build → parts → repair flow (screenshots captured; content verified by pixel statistics — the sandbox cannot display images to the operator).
 - Physical S21 Ultra test of the alpha.3 APK remains operator-tested only.
