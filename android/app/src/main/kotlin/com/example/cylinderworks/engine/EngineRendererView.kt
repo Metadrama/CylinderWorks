@@ -54,16 +54,10 @@ class EngineRendererView(private val context: Context, private val lifecycle: Li
     private val store = EngineStore(
         context.applicationContext.getSharedPreferences("engine", Context.MODE_PRIVATE)
     )
-    // Wear/damage persists per engine and cylinder slot across restarts and
-    // count changes; the native core keeps the same slots while switching.
-    private val health = Array(2) { engineId ->
-        Array(5) { slot -> store.loadHealth(engineId, slot) }
-    }
-    private val savedHealth = Array(2) { engineId ->
-        Array(5) { slot -> health[engineId][slot] }
-    }
-    private val healthRestored = BooleanArray(2)
-    private var lastHealthSave = 0L
+    private val workshop = WorkshopStore.from(context)
+    private var workshopRestored = false
+    private var savedFourStroke: EngineStore.Health? = null
+    private var lastCheckpoint = 0L
     private var surfaceReady = false
     private val lifecycleObserver = object : DefaultLifecycleObserver {
         override fun onResume(owner: LifecycleOwner) {
@@ -89,11 +83,11 @@ class EngineRendererView(private val context: Context, private val lifecycle: Li
             if (rendererHandle == 0L) return false
             // Capture the outgoing engine before switching; native preserves its
             // health across the switch, and this keeps the persisted copy current.
-            NativeBridge.nativeGetControls(rendererHandle)?.let { syncHealth(it) }
+            flush()
             val ok = NativeBridge.nativeSetEngine(rendererHandle, engineId)
             if (ok) {
                 selectedEngine = engineId
-                if (engineId in 0..1 && !healthRestored[engineId]) applyHealth(engineId)
+                restoreEngine(engineId)
                 audio.refresh(allowRequest = false)
             }
             return ok
@@ -110,6 +104,7 @@ class EngineRendererView(private val context: Context, private val lifecycle: Li
         override fun setRpm(rpm: Float, activeOnly: Boolean) {
             if (rendererHandle == 0L) return
             NativeBridge.nativeSetRpm(rendererHandle, rpm, activeOnly)
+            if (rpm <= 0f) flush()
             if (!activeOnly) audio.refresh(allowRequest = rpm > 0f, userPlay = rpm > 0f)
         }
         override fun setFault(fault: Int) {
@@ -118,6 +113,7 @@ class EngineRendererView(private val context: Context, private val lifecycle: Li
         override fun resetCold() {
             if (rendererHandle == 0L) return
             NativeBridge.nativeResetCold(rendererHandle)
+            flush()
             audio.refresh(allowRequest = false)
         }
         override fun setConfig(
@@ -138,21 +134,15 @@ class EngineRendererView(private val context: Context, private val lifecycle: Li
                 exhaustTiming, transferTiming, reedLift, cylinders,
                 maxMeanPistonSpeed, pipeLength,
             )
-            // Persist the clamped values reported by the native core.
-            NativeBridge.nativeGetControls(rendererHandle)?.let { snapshot ->
-                store.configFromSnapshot(snapshot)?.let(store::saveConfig)
-                syncHealth(snapshot)
-                persistHealth()
-            }
+            flush()
             audio.refresh(allowRequest = false)
         }
         override fun setTune(tune: EngineTune): Map<String, Any?> {
             if (rendererHandle == 0L) return emptyMap()
             applyTune(tune)
-            val snapshot = controls()
-            EngineTune.fromMap(snapshot)?.let(store::saveTune)
+            flush()
             audio.refresh(allowRequest = false)
-            return snapshot
+            return controls()
         }
         override fun setBrake(nm: Double) {
             if (rendererHandle != 0L) NativeBridge.nativeSetBrake(rendererHandle, nm)
@@ -165,17 +155,7 @@ class EngineRendererView(private val context: Context, private val lifecycle: Li
         override fun rebuild() {
             if (rendererHandle == 0L) return
             NativeBridge.nativeRebuild(rendererHandle)
-            NativeBridge.nativeGetControls(rendererHandle)?.let { snapshot ->
-                val id = ((snapshot["engineId"] as? Number)?.toInt() ?: 0).coerceIn(0, 1)
-                if (id == 1) {
-                    for (slot in 0 until 5) health[1][slot] = EngineStore.Health()
-                } else {
-                    health[0][0] = EngineStore.Health()
-                }
-                healthRestored[id] = true
-                syncHealth(snapshot)
-                persistHealth(force = true)
-            }
+            flush()
             audio.refresh(allowRequest = false)
         }
         override fun setHealth(
@@ -190,11 +170,7 @@ class EngineRendererView(private val context: Context, private val lifecycle: Li
             NativeBridge.nativeSetHealth(
                 rendererHandle, wear, fouling, knocks, knockDamage, overRevDamage, heatDamage,
             )
-            val snapshot = NativeBridge.nativeGetControls(rendererHandle) ?: return
-            val id = ((snapshot["engineId"] as? Number)?.toInt() ?: 0).coerceIn(0, 1)
-            healthRestored[id] = true
-            syncHealth(snapshot)
-            persistHealth(force = true)
+            flush()
         }
         override fun setCylinderHealth(
             slot: Int,
@@ -210,18 +186,7 @@ class EngineRendererView(private val context: Context, private val lifecycle: Li
             NativeBridge.nativeSetCylinderHealth(
                 rendererHandle, index, wear, fouling, knocks, knockDamage, overRevDamage, heatDamage,
             )
-            val snapshot = NativeBridge.nativeGetControls(rendererHandle) ?: return
-            val id = ((snapshot["engineId"] as? Number)?.toInt() ?: 0).coerceIn(0, 1)
-            healthRestored[id] = true
-            if (id == 1) {
-                health[1][index] = EngineStore.Health(
-                    wear.coerceIn(0.0, 1.0), fouling.coerceIn(0.0, 1.0), knocks.coerceAtLeast(0),
-                    knockDamage.coerceIn(0.0, 1.0), overRevDamage.coerceIn(0.0, 1.0),
-                    heatDamage.coerceIn(0.0, 1.0),
-                )
-            }
-            syncHealth(snapshot)
-            persistHealth(force = true)
+            flush()
         }
         override fun setFocusCylinder(slot: Int) {
             if (rendererHandle != 0L) NativeBridge.nativeSetFocusCylinder(rendererHandle, slot)
@@ -278,9 +243,30 @@ class EngineRendererView(private val context: Context, private val lifecycle: Li
         override fun pickPart(nx: Float, ny: Float): Int =
             if (rendererHandle != 0L) NativeBridge.nativePickPart(rendererHandle, nx, ny) else -1
 
+        override fun benchFocus(target: Int, animate: Boolean) {
+            if (rendererHandle != 0L) NativeBridge.nativeBenchFocus(rendererHandle, target, animate)
+        }
+
+        override fun benchCommand(json: String): String {
+            if (rendererHandle == 0L || !workshopRestored) return "{\"ok\":false}"
+            val reply = NativeBridge.nativeBenchCommand(rendererHandle, json)
+            // A preview can arrive on every slider tick. Don't serialize the
+            // entire installed state for previews, tests, or visual teardown.
+            when (runCatching { org.json.JSONObject(json).optString("op") }.getOrNull()) {
+                "apply", "service", "finish" -> {
+                    if (runCatching { org.json.JSONObject(reply).optBoolean("ok") }.getOrDefault(false)) {
+                        flush()
+                        audio.refresh(allowRequest = false)
+                    }
+                }
+            }
+            return reply
+        }
+
         override fun setAssemblyJson(json: String): String {
             if (rendererHandle == 0L) return "{}"
             NativeBridge.nativeSetAssemblyJson(rendererHandle, json)
+            flush()
             return NativeBridge.nativeGetAssemblyJson(rendererHandle)
         }
 
@@ -288,7 +274,9 @@ class EngineRendererView(private val context: Context, private val lifecycle: Li
             if (rendererHandle != 0L) NativeBridge.nativeGetAssemblyJson(rendererHandle) else "{}"
 
         override fun servicePart(action: Int) {
-            if (rendererHandle != 0L) NativeBridge.nativeServicePart(rendererHandle, action)
+            if (rendererHandle == 0L) return
+            NativeBridge.nativeServicePart(rendererHandle, action)
+            flush()
         }
 
         override fun runShopDiagnostics(): String =
@@ -312,17 +300,8 @@ class EngineRendererView(private val context: Context, private val lifecycle: Li
     }
 
     init {
-        // Restore the configured two-stroke geometry before any engine is
-        // selected so the first cutaway build and solver use it.
-        store.loadConfig()?.let { config ->
-            NativeBridge.nativeSetConfig(
-                rendererHandle, config.bore, config.stroke, config.rod,
-                config.compression, config.exhaustTiming, config.transferTiming,
-                config.reedLift, config.cylinders,
-                config.maxMeanPistonSpeed, config.pipeLength,
-            )
-        }
-        store.loadTune()?.let(::applyTune)
+        // Finish the outgoing view's checkpoint before taking ownership.
+        EngineControlRegistry.current()?.flush()
         lifecycle.addObserver(lifecycleObserver)
         EngineDiagnosticsRegistry.register(this)
         EngineControlRegistry.register(controlAdapter)
@@ -331,6 +310,17 @@ class EngineRendererView(private val context: Context, private val lifecycle: Li
             override fun onTouchEvent(event: MotionEvent): Boolean {
                 handleTouch(event)
                 return true
+            }
+
+            override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+                if (event.actionMasked == MotionEvent.ACTION_SCROLL && rendererHandle != 0L) {
+                    val ticks = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                    if (ticks.isFinite() && ticks != 0f) {
+                        NativeBridge.nativeZoom(rendererHandle, ticks * 0.28f)
+                        return true
+                    }
+                }
+                return super.onGenericMotionEvent(event)
             }
         }
 
@@ -392,7 +382,7 @@ class EngineRendererView(private val context: Context, private val lifecycle: Li
         if (target >= 0) {
             if (NativeBridge.nativeSetEngine(rendererHandle, target)) {
                 selectedEngine = target
-                if (!healthRestored[target]) applyHealth(target)
+                restoreEngine(target)
             } else {
                 Log.e(TAG, "Failed to select engine $target")
             }
@@ -446,6 +436,7 @@ class EngineRendererView(private val context: Context, private val lifecycle: Li
     fun setPaused(paused: Boolean) {
         if (rendererHandle == 0L) return
         NativeBridge.nativeSetPaused(rendererHandle, paused)
+        if (paused) flush()
         audio.refresh(userPlay = !paused)
     }
 
@@ -478,11 +469,10 @@ class EngineRendererView(private val context: Context, private val lifecycle: Li
     }
 
     fun controls(): Map<String, Any?> {
-        if (rendererHandle == 0L) return emptyMap()
+        if (rendererHandle == 0L || (!workshopRestored && savedFourStroke == null)) return emptyMap()
         val snapshot = NativeBridge.nativeGetControls(rendererHandle)?.toMutableMap() ?: return emptyMap()
         if (audio.interrupted) snapshot["audioAvailable"] = false
-        syncHealth(snapshot)
-        persistHealth()
+        if (SystemClock.elapsedRealtime() - lastCheckpoint >= 15_000L) flush()
         return snapshot
     }
 
@@ -493,92 +483,62 @@ class EngineRendererView(private val context: Context, private val lifecycle: Li
         )
     }
 
-    private fun applyHealth(engineId: Int) {
-        if (rendererHandle == 0L || engineId !in 0..1) return
-        if (engineId == 1) {
-            // Apply every slot, including currently hidden ones, so a later
-            // cylinder-count change carries their stored damage.
+    private fun restoreEngine(id: Int) {
+        if (id == 0) {
+            if (savedFourStroke != null) return
+            val h = store.loadHealth(0)
+            NativeBridge.nativeSetHealth(
+                rendererHandle, h.wear, h.fouling, h.knocks,
+                h.knockDamage, h.overRevDamage, h.heatDamage,
+            )
+            savedFourStroke = h
+            return
+        }
+        // Do this once per renderer, not once per EGL surface. Never replay
+        // preferences over a v2 restore or reconstruct an in-progress bench.
+        if (workshopRestored) return
+        if (!workshop.restore(rendererHandle)) {
+            store.loadConfig()?.let { config ->
+                NativeBridge.nativeSetConfig(
+                    rendererHandle, config.bore, config.stroke, config.rod,
+                    config.compression, config.exhaustTiming, config.transferTiming,
+                    config.reedLift, config.cylinders, config.maxMeanPistonSpeed, config.pipeLength,
+                )
+            }
+            store.loadTune()?.let(::applyTune)
+            // Migrate hidden as well as active cylinder slots after geometry.
             for (slot in 0 until 5) {
-                val h = health[1][slot]
+                val h = store.loadHealth(1, slot)
                 NativeBridge.nativeSetCylinderHealth(
                     rendererHandle, slot, h.wear, h.fouling, h.knocks,
                     h.knockDamage, h.overRevDamage, h.heatDamage,
                 )
             }
-        } else {
-            val h = health[0][0]
-            NativeBridge.nativeSetHealth(
-                rendererHandle, h.wear, h.fouling, h.knocks,
-                h.knockDamage, h.overRevDamage, h.heatDamage,
-            )
         }
-        healthRestored[engineId] = true
-    }
-
-    // Keep the in-memory health copy current from native telemetry. Before an
-    // engine's persisted health has been restored, native zeros must not
-    // overwrite the saved values.
-    private fun syncHealth(snapshot: Map<String, Any?>) {
-        val engineId = ((snapshot["engineId"] as? Number)?.toInt() ?: 0).coerceIn(0, 1)
-        if (!healthRestored[engineId]) return
-        fun unit(key: String): Double =
-            (snapshot[key] as? Number)?.toDouble()?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0
-        fun listUnit(key: String, slot: Int, fallback: Double): Double {
-            val list = snapshot[key] as? List<*> ?: return fallback
-            val value = (list.getOrNull(slot) as? Number)?.toDouble() ?: return fallback
-            return value.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: fallback
-        }
-        if (engineId == 1) {
-            val count = ((snapshot["cylinders"] as? Number)?.toInt() ?: 1).coerceIn(1, 5)
-            val knocksList = snapshot["cylinderKnocks"] as? List<*>
-            for (slot in 0 until count) {
-                val fallback = slot == 0
-                val knocks = (knocksList?.getOrNull(slot) as? Number)?.toInt()
-                    ?: if (fallback) ((snapshot["knocks"] as? Number)?.toInt() ?: 0) else 0
-                health[1][slot] = EngineStore.Health(
-                    wear = listUnit("cylinderWear", slot, if (fallback) unit("wear") else 0.0),
-                    fouling = listUnit("cylinderFouling", slot, if (fallback) unit("fouling") else 0.0),
-                    knocks = knocks.coerceAtLeast(0),
-                    knockDamage = listUnit("cylinderKnockDamage", slot,
-                        if (fallback) unit("knockDamage") else 0.0),
-                    overRevDamage = listUnit("cylinderOverRevDamage", slot,
-                        if (fallback) unit("overRevDamage") else 0.0),
-                    heatDamage = listUnit("cylinderHeatDamage", slot,
-                        if (fallback) unit("heatDamage") else 0.0),
-                )
-            }
-            return
-        }
-        health[0][0] = EngineStore.Health(
-            wear = unit("wear"),
-            fouling = unit("fouling"),
-            knocks = ((snapshot["knocks"] as? Number)?.toInt() ?: 0).coerceAtLeast(0),
-            knockDamage = unit("knockDamage"),
-            overRevDamage = unit("overRevDamage"),
-            heatDamage = unit("heatDamage"),
-        )
-    }
-
-    private fun persistHealth(force: Boolean = false) {
-        val now = SystemClock.elapsedRealtime()
-        if (!force && now - lastHealthSave < 1000L) return
-        var wrote = false
-        for (id in 0..1) {
-            if (!healthRestored[id]) continue
-            val slots = if (id == 1) 0 until 5 else 0..0
-            for (slot in slots) {
-                if (health[id][slot] != savedHealth[id][slot]) {
-                    store.saveHealth(id, slot, health[id][slot])
-                    savedHealth[id][slot] = health[id][slot]
-                    wrote = true
-                }
-            }
-        }
-        if (wrote) lastHealthSave = now
+        workshopRestored = true
+        flush()
     }
 
     fun flush() {
-        persistHealth(force = true)
+        if (rendererHandle == 0L || EngineControlRegistry.current() !== controlAdapter) return
+        lastCheckpoint = SystemClock.elapsedRealtime()
+        if (workshopRestored) workshop.checkpoint(NativeBridge.nativeWorkshopState(rendererHandle))
+        if (selectedEngine != 0 || savedFourStroke == null) return
+        val snapshot = NativeBridge.nativeGetControls(rendererHandle) ?: return
+        if ((snapshot["engineId"] as? Number)?.toInt() != 0) return
+        fun unit(key: String) = (snapshot[key] as? Number)?.toDouble()?.takeIf { it.isFinite() }
+        val health = EngineStore.Health(
+            wear = unit("wear") ?: return,
+            fouling = unit("fouling") ?: return,
+            knocks = (snapshot["knocks"] as? Number)?.toInt() ?: return,
+            knockDamage = unit("knockDamage") ?: return,
+            overRevDamage = unit("overRevDamage") ?: return,
+            heatDamage = unit("heatDamage") ?: return,
+        )
+        if (health != savedFourStroke) {
+            store.saveHealth(0, health)
+            savedFourStroke = health
+        }
     }
 
     private fun handleTouch(event: MotionEvent) {

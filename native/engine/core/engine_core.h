@@ -4,6 +4,7 @@
 #include "engine/core/gltf_model.h"
 #include <array>
 #include <chrono>
+#include <memory>
 
 namespace engine {
 
@@ -22,6 +23,10 @@ public:
         StartTelemetry telemetry;
         Geometry2T geometry;
         EngineConfig config;
+        EngineAssemblySpec benchSpec{};
+        int benchStage = -1;
+        bool benchPreview = false;
+        int wearPercent = 0;
         Vec3 offset;
         float angle;
         int engine;
@@ -51,7 +56,7 @@ public:
         if (rpm <= 0) {
             CancelThrottle();
             sim_.SetBrake(0);
-        } else if (Pull().Active()) return;
+        } else if (Pull().Active() || job_) return;
         sim_.SetRpm(rpm);
     }
     void SetIdle(bool mechanical, double screw) {
@@ -62,7 +67,7 @@ public:
     void SetThrottle(float demand, int epoch);
     void CancelThrottle();
     int ThrottleEpoch() const { return throttleEpoch_; }
-    void SetFault(int fault) { if (!Pull().Active()) sim_.SetFault(fault); }
+    void SetFault(int fault) { if (!job_ && !Pull().Active()) sim_.SetFault(fault); }
     const EngineTune& Tune() const { return tune2t_; }
     void SetTune(const EngineTune& tune);
     void SetBrake(double nm) {
@@ -117,12 +122,21 @@ public:
     double BrakeLimit() const { return sim_.BrakeLimit(); }
     void Rebuild();
     void ResetCold();
+    std::string BenchCommand(const std::string& json);
+    std::string WorkshopState() const;
+    bool RestoreWorkshopState(const std::string& json);
+    bool CanService() const {
+        return engineId_ == 1 && !Pull().Active() &&
+               (State() == RunState::Stopped || State() == RunState::Failed);
+    }
     void SetAssemblyJson(const std::string& json) {
+        if (!CanService() || job_) return;
         sim_.SetSpec(EngineAssemblySpec::FromJson(json));
-        geometryDirty_ = true;
+        RememberHealth();
     }
     std::string GetAssemblyJson() const { return sim_.Spec().ToJson(); }
     void ServicePart(int action) {
+        if (!CanService() || job_) return;
         sim_.ServicePart(action);
         RememberHealth();
     }
@@ -169,8 +183,7 @@ private:
     using Health = HealthState;
     void ApplyHealth(int slot, const Health& h) {
         if (engineId_ == 1)
-            sim_.SetCylinderHealth(slot, h.wear, h.fouling, h.knocks, h.knockDamage,
-                                   h.overRevDamage, h.heatDamage);
+            sim_.RestoreHealthAt(slot, h);
         else
             sim_.SetHealth(h.wear, h.fouling, h.knocks, h.knockDamage, h.overRevDamage, h.heatDamage);
     }
@@ -183,6 +196,7 @@ private:
     }
     void RememberHealth() {
         if (engineId_ == 1) {
+            installedSpec_ = sim_.Spec();
             for (int i = 0; i < sim_.CylinderCount(); ++i) health_[1][i] = sim_.HealthAt(i);
         } else {
             const auto& h = sim_.HealthAt(0);
@@ -193,6 +207,19 @@ private:
     GltfModel assembly_;
     GltfModel assembly2_;
     ColdStart sim_;
+    // A service session is an isolated copy. Only Finish may install its rings.
+    std::unique_ptr<ColdStart> job_;
+    bool practice_ = false, fitted_ = false, retested_ = false;
+    int stage_ = -1;
+    EngineAssemblySpec installedSpec_{};
+    struct Draft {
+        EngineConfig config;
+        EngineAssemblySpec spec;
+        Geometry2T geometry;
+        int slot = 0;
+    };
+    std::unique_ptr<Draft> draft_;
+    double drawnHead_ = -1, drawnExhaust_ = -1;
     std::array<std::array<Health, ColdStart::kMaxCylinders>, kEngineCount> health_{};
     int throttleEpoch_ = 0;
     std::chrono::steady_clock::time_point throttleUntil_{};

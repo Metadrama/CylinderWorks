@@ -203,7 +203,7 @@ struct TopEndSpec {
     int ringCount = 2;             // 1 (race) or 2 (road/enduro)
     int ringProfile = 0;           // 0: Plain 1.0mm, 1: Thin Race 0.8mm, 2: Keystone 1.2mm, 3: L-Ring
     int ringCoating = 0;           // 0: Ductile Iron, 1: Hard Chrome, 2: Moly, 3: TiN/DLC
-    double ringNominalBoreMm = 0.0;// 0 = matches cylinder bore; < bore simulates unswapped rings!
+    double ringNominalBoreMm = 0.0;// 0 = size on installation, not automatic resizing after rebore
     double coldEndGapMm = 0.28;    // 0.08..2.50 mm user-filed end-gap at nominal bore
 
     double BoreCte() const {
@@ -283,6 +283,22 @@ struct TopEndSpec {
     }
 };
 
+// The native bridge transports specs and individual health slots as flat
+// numeric objects. Reject non-finite values before conversions to integers.
+inline double FlatJsonNumber(const std::string& json, const char* key, double fallback) {
+    const std::string needle = std::string("\"") + key + "\"";
+    const size_t pos = json.find(needle);
+    if (pos == std::string::npos) return fallback;
+    const size_t colon = json.find_first_not_of(" \t\r\n", pos + needle.size());
+    if (colon == std::string::npos || json[colon] != ':') return fallback;
+    const char* start = json.c_str() + colon + 1;
+    char* end = nullptr;
+    const double value = std::strtod(start, &end);
+    if (end == start || !std::isfinite(value)) return fallback;
+    end += std::strspn(end, " \t\r\n");
+    return *end == ',' || *end == '}' ? value : fallback;
+}
+
 struct EngineAssemblySpec {
     FuelSpec fuel{};
     OilSpec oil{};
@@ -310,7 +326,7 @@ struct EngineAssemblySpec {
             "\"headTorqueNm\":%.1f,\"headTorqueSpreadPct\":%.1f,"
             "\"borePlating\":%d,\"pistonAlloy\":%d,\"coldClearanceMm\":%.3f,"
             "\"ringCount\":%d,\"ringProfile\":%d,\"ringCoating\":%d,"
-            "\"ringNominalBoreMm\":%.2f,\"coldEndGapMm\":%.2f}",
+            "\"ringNominalBoreMm\":%.17g,\"coldEndGapMm\":%.17g}",
             fuel.preset, fuel.ron, fuel.ethanolPct,
             oil.type, oil.ratio,
             seals.crankSealMaterial,
@@ -326,19 +342,11 @@ struct EngineAssemblySpec {
     static EngineAssemblySpec FromJson(const std::string& json) {
         EngineAssemblySpec s{};
         const auto readNum = [&](const char* key, double& out) {
-            std::string needle = std::string("\"") + key + "\"";
-            const size_t pos = json.find(needle);
-            if (pos == std::string::npos) return;
-            const size_t colon = json.find(':', pos + needle.size());
-            if (colon == std::string::npos) return;
-            char* end = nullptr;
-            const double val = std::strtod(json.c_str() + colon + 1, &end);
-            if (end != json.c_str() + colon + 1 && std::isfinite(val)) out = val;
+            out = FlatJsonNumber(json, key, out);
         };
         const auto readInt = [&](const char* key, int& out) {
-            double v = out;
-            readNum(key, v);
-            out = static_cast<int>(std::llround(v));
+            const double v = FlatJsonNumber(json, key, out);
+            out = static_cast<int>(std::round(std::clamp(v, 0.0, 5.0)));
         };
         readInt("fuelPreset", s.fuel.preset);
         readNum("ron", s.fuel.ron);
@@ -366,6 +374,11 @@ struct EngineAssemblySpec {
 
 // Results of native shop diagnostic tests (compression, leak-down, crankcase pressure).
 struct ShopDiagnostics {
+    bool valid = false;                // no reading until a complete cycle was measured
+    int focusCylinder = 0;
+    int motoringRpm = 300;
+    double coldRingGapMm = .28, ringNominalBoreMm = 0;
+    double ringWear = 0, boreWear = 0;
     double compressionBar = 0.0;       // Cranking peak gauge pressure (bar gauge)
     double compressionPsi = 0.0;
     double leakDownPct = 0.0;          // 0..100 % total cylinder leak-down at closed TDC
@@ -382,13 +395,17 @@ struct ShopDiagnostics {
     int seizureCause = 0; // 0 none, 1 cold seize, 2 hot seize, 3 ring butt-seize
 
     std::string ToJson() const {
-        char buf[512];
+        char buf[768];
         std::snprintf(buf, sizeof(buf),
-            "{\"compressionBar\":%.2f,\"compressionPsi\":%.1f,"
+            "{\"valid\":%s,\"focusCylinder\":%d,\"motoringRpm\":%d,"
+            "\"coldRingGapMm\":%.4f,\"ringNominalBoreMm\":%.3f,\"ringWear\":%.6f,\"boreWear\":%.6f,"
+            "\"compressionBar\":%.2f,\"compressionPsi\":%.1f,"
             "\"leakDownPct\":%.1f,\"ringLeakPct\":%.1f,\"headGasketLeakPct\":%.1f,"
             "\"caseLeakAreaMm2\":%.3f,\"caseHoldSec\":%.1f,\"casePass\":%s,"
             "\"pistonTempK\":%.1f,\"livePtwClearanceMm\":%.4f,\"liveRingGapMm\":%.3f,"
             "\"sealWear\":%.3f,\"gasketDamage\":%.3f,\"seizureCause\":%d}",
+            valid ? "true" : "false", focusCylinder, motoringRpm,
+            coldRingGapMm, ringNominalBoreMm, ringWear, boreWear,
             compressionBar, compressionPsi,
             leakDownPct, ringLeakPct, headGasketLeakPct,
             caseLeakAreaMm2, caseHoldSec, casePass ? "true" : "false",

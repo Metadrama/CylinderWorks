@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import 'bench_specs.dart';
 import 'engine_state.dart';
 import 'inspection.dart';
 import 'instruments.dart';
@@ -81,7 +82,13 @@ class EngineTuneValues {
 }
 
 class _Build {
-  const _Build(this.name, this.geometry, this.tune);
+  const _Build(this.name, this.geometry, this.tune, this.spec);
+
+  final BenchSpec? spec;
+
+  bool matches(EngineConfigValues g, EngineTuneValues t, BenchSpec? s) =>
+      geometry.sameAs(g) && tune.sameAs(t) &&
+      (spec == null || (s != null && spec!.changes(s).isEmpty));
 
   final String name;
   final EngineConfigValues geometry;
@@ -91,6 +98,7 @@ class _Build {
     'name': name,
     'geometry': geometry.toMap(),
     'tune': tune.toMap(),
+    if (spec != null) 'spec': spec!.values,
   };
 
   static List<_Build> decode(String library) {
@@ -143,7 +151,16 @@ class _Build {
         maxMeanPistonSpeed: optional('maxMeanPistonSpeed', 21.0),
         pipeLength: optional('pipeLength', 0.0),
       ).clamped();
-      builds.add(_Build(name.trim(), geometry, EngineTuneValues.fromMap(item['tune'])));
+      BenchSpec? spec;
+      if (item.containsKey('spec')) {
+        if (item['spec'] is! Map) continue;
+        try {
+          spec = BenchSpec.fromMap(item['spec']);
+        } on FormatException {
+          continue;
+        }
+      }
+      builds.add(_Build(name.trim(), geometry, EngineTuneValues.fromMap(item['tune']), spec));
     }
     return builds;
   }
@@ -168,17 +185,18 @@ String _tuneTag(EngineTuneValues tune) =>
 String workshopBuildName(
   String library,
   EngineConfigValues geometry,
-  EngineTuneValues tune,
-) {
+  EngineTuneValues tune, [
+  BenchSpec? spec,
+]) {
   for (final build in _Build.decode(library)) {
-    if (geometry.sameAs(build.geometry) && tune.sameAs(build.tune)) {
+    if (build.matches(geometry, tune, spec)) {
       return '${build.name}${_tuneTag(tune)}';
     }
   }
   return '${_geometryName(geometry)}${_tuneTag(tune)}';
 }
 
-enum _Pane { tuner, builds }
+enum WorkshopPane { tuner, builds }
 
 const _hint = TextStyle(color: InkTone.muted, fontSize: 12, height: 1.35);
 
@@ -194,7 +212,20 @@ class WorkshopPanel extends StatefulWidget {
     required this.onLibrary,
     this.geometryEditor,
     this.onPageChanged,
+    this.pane,
+    this.dials,
+    this.spec,
+    this.onLoadBuild,
+    this.onFocus,
   });
+
+  // Spatial navigation is controlled by the enclosing inspector. The legacy
+  // console retains its own tabs, including swipe navigation.
+  final WorkshopPane? pane;
+  final List<String>? dials;
+  final BenchSpec? spec;
+  final void Function(EngineConfigValues, EngineTuneValues, BenchSpec?)? onLoadBuild;
+  final ValueChanged<int>? onFocus;
 
   final Widget? geometryEditor;
   final VoidCallback? onPageChanged;
@@ -211,7 +242,7 @@ class WorkshopPanel extends StatefulWidget {
 }
 
 class _WorkshopPanelState extends State<WorkshopPanel> {
-  _Pane? _open;
+  WorkshopPane? _open;
   late List<_Build> _builds = _Build.decode(widget.library);
 
   @override
@@ -319,10 +350,34 @@ class _WorkshopPanelState extends State<WorkshopPanel> {
     return confirmed == true;
   }
 
+  // Preserve other records byte-for-value, including newer fields this client
+  // doesn't understand. Don't turn a failed load into an empty library.
+  void _update(String name, [_Build? replacement]) {
+    Object? source;
+    try {
+      source = widget.library.isEmpty ? [] : jsonDecode(widget.library);
+    } on FormatException {
+      source = null;
+    }
+    if (source is! List) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Cannot read saved builds. The library was not changed.')));
+      return;
+    }
+    final remaining = [
+      if (replacement != null) replacement,
+      for (final item in source)
+        if (item is! Map || item['name'] is! String ||
+            (item['name'] as String).trim().toLowerCase() != name.toLowerCase()) item,
+    ];
+    widget.onLibrary(remaining.isEmpty ? '' : jsonEncode(remaining));
+  }
+
   Future<void> _save() async {
     final name = await _prompt(
       title: 'Build name',
-      hint: 'Save the draft geometry and tune together.',
+      hint: widget.spec == null ? 'Save the draft geometry and tune together.'
+          : 'Save geometry, parts, tune and fluids. Wear stays with the engine.',
       action: 'Save',
       validate: (value) => value.isEmpty || value.characters.length > 32
           ? 'Use 1 to 32 characters.'
@@ -331,28 +386,24 @@ class _WorkshopPanelState extends State<WorkshopPanel> {
     if (!mounted || name == null) return;
     bool matches(_Build build) => build.name.toLowerCase() == name.toLowerCase();
     if (_builds.any(matches)) {
-      final replace = await _confirm('Replace', name, 'Overwrite the saved geometry and tune?');
+      final replace = await _confirm('Replace', name, 'Overwrite the entire saved build?');
       if (!mounted || !replace) return;
     }
-    widget.onLibrary(jsonEncode([
-      _Build(name, widget.geometry.clamped(), widget.tune),
-      ..._builds.where((build) => !matches(build)),
-    ]));
+    _update(name, _Build(name, widget.geometry.clamped(), widget.tune, widget.spec));
   }
 
   Future<void> _delete(_Build build) async {
     final remove = await _confirm('Delete', build.name, 'Your current draft will not change.');
     if (!mounted || !remove) return;
-    final remaining = _builds.where((other) => other != build).toList();
-    widget.onLibrary(remaining.isEmpty ? '' : jsonEncode(remaining));
+    _update(build.name);
   }
 
-  void _show(_Pane? pane) {
+  void _show(WorkshopPane? pane) {
     setState(() => _open = pane);
     widget.onPageChanged?.call();
   }
 
-  Widget _tab(_Pane? pane, String label) => Expanded(
+  Widget _tab(WorkshopPane? pane, String label) => Expanded(
     child: Semantics(
       selected: pane == _open,
       button: true,
@@ -373,6 +424,12 @@ class _WorkshopPanelState extends State<WorkshopPanel> {
   Widget _control(_Dial dial) {
     final value = widget.tune._get(dial);
     final changed = value != dial.stock;
+    void focus() => widget.onFocus?.call(switch (dial) {
+      _Dial.advanceDeg => 11,
+      _Dial.flywheelKg => 2,
+      _Dial.coolingPct => 10,
+      _ => 3,
+    });
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -386,7 +443,7 @@ class _WorkshopPanelState extends State<WorkshopPanel> {
               message: 'Enter ${dial.label}',
               child: TextButton(
                 key: Key('tune-value-${dial.name}'),
-                onPressed: () => _enter(dial),
+                onPressed: () { focus(); _enter(dial); },
                 style: TextButton.styleFrom(
                   shape: keyShape,
                   backgroundColor: changed ? InkTone.selected : InkTone.key,
@@ -407,7 +464,8 @@ class _WorkshopPanelState extends State<WorkshopPanel> {
           min: dial.min,
           max: dial.max,
           divisions: dial.divisions,
-          activeColor: changed ? InkTone.running : InkTone.accent,
+          onChangeStart: (_) => focus(),
+          activeColor: widget.pane != null ? InkTone.warning : changed ? InkTone.running : InkTone.accent,
           inactiveColor: InkTone.edge,
           semanticFormatterCallback: (v) => '${dial.label} ${dial.format(dial.snap(v))}',
           onChanged: (v) => widget.onTune(widget.tune._edit(dial, v)),
@@ -417,7 +475,7 @@ class _WorkshopPanelState extends State<WorkshopPanel> {
   }
 
   Widget _saved(_Build build) {
-    final matches = widget.geometry.sameAs(build.geometry) && widget.tune.sameAs(build.tune);
+    final matches = build.matches(widget.geometry, widget.tune, widget.spec);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -432,7 +490,14 @@ class _WorkshopPanelState extends State<WorkshopPanel> {
             ),
             IconButton(
               tooltip: 'Load ${build.name}',
-              onPressed: () => widget.onLoad(build.geometry, build.tune),
+              onPressed: () {
+                final load = widget.onLoadBuild;
+                if (load == null) {
+                  widget.onLoad(build.geometry, build.tune);
+                } else {
+                  load(build.geometry, build.tune, build.spec);
+                }
+              },
               icon: const Icon(Icons.file_download_outlined, color: InkTone.accent),
             ),
             IconButton(
@@ -455,20 +520,26 @@ class _WorkshopPanelState extends State<WorkshopPanel> {
   @override
   Widget build(BuildContext context) {
     final stock = widget.tune.sameAs(const EngineTuneValues());
-    final pages = [if (widget.geometryEditor != null) null, ..._Pane.values];
+    final pages = [if (widget.geometryEditor != null) null, ...WorkshopPane.values];
     final index = pages.indexOf(_open);
-    return PageSequence(
-      onStep: (delta) => _show(pages[(index + delta) % pages.length]),
-      child: Column(
+    final pane = widget.pane ?? _open;
+    final dials = widget.dials;
+    if (dials != null) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        for (final dial in _Dial.values)
+          if (dials.contains(dial.name)) _control(dial),
+      ]);
+    }
+    final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(spacing: 6, children: [
+        if (widget.pane == null) Row(spacing: 6, children: [
           if (widget.geometryEditor != null) _tab(null, 'Geometry'),
-          _tab(_Pane.tuner, 'Tune'),
-          _tab(_Pane.builds, 'Builds (${_builds.length})'),
+          _tab(WorkshopPane.tuner, 'Tune'),
+          _tab(WorkshopPane.builds, 'Builds (${_builds.length})'),
         ]),
         if (_open == null && widget.geometryEditor != null) widget.geometryEditor!,
-        if (_open == _Pane.tuner) ...[
+        if (pane == WorkshopPane.tuner) ...[
           Wrap(
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
@@ -487,7 +558,7 @@ class _WorkshopPanelState extends State<WorkshopPanel> {
             if (dial == _Dial.reedPct) const SectionTitle('Reeds & cooling'),
             _control(dial),
           ],
-        ] else if (_open == _Pane.builds) ...[
+        ] else if (pane == WorkshopPane.builds) ...[
           const SizedBox(height: 8),
           FilledButton(
             style: FilledButton.styleFrom(
@@ -499,14 +570,18 @@ class _WorkshopPanelState extends State<WorkshopPanel> {
             child: const Text('Save build'),
           ),
           const SizedBox(height: 6),
-          const Text(
-            'Loading a build replaces the draft geometry and tune without applying them.',
-            style: _hint,
-          ),
+          Text(widget.spec == null
+              ? 'Loading a build replaces the draft geometry and tune without applying them.'
+              : 'Load to preview. Older builds without part data keep your draft parts and fluids.',
+            style: _hint),
           for (final build in _builds) _saved(build),
         ],
         if (_open != null) const Divider(color: InkTone.edge, height: 10),
       ],
-    ));
+    );
+    return widget.pane != null ? content : PageSequence(
+      onStep: (delta) => _show(pages[(index + delta) % pages.length]),
+      child: content,
+    );
   }
 }

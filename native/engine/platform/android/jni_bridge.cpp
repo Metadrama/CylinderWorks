@@ -482,6 +482,43 @@ Java_com_example_cylinderworks_engine_NativeBridge_nativePickPart(JNIEnv*, jclas
 }
 
 JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeBenchFocus(
+        JNIEnv*, jobject, jlong handle, jint target, jboolean animate) {
+    if (auto* renderer = FromHandle(handle)) renderer->BenchFocus(target, animate == JNI_TRUE);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeBenchCommand(
+        JNIEnv* env, jobject, jlong handle, jstring json) {
+    auto* renderer = FromHandle(handle);
+    if (!renderer || !json) return env->NewStringUTF("{\"ok\":false}");
+    const char* chars = env->GetStringUTFChars(json, nullptr);
+    if (!chars) return nullptr;
+    std::string request(chars);
+    env->ReleaseStringUTFChars(json, chars);
+    return env->NewStringUTF(renderer->BenchCommand(request).c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeWorkshopState(
+        JNIEnv* env, jobject, jlong handle) {
+    auto* renderer = FromHandle(handle);
+    return env->NewStringUTF(renderer ? renderer->WorkshopState().c_str() : "");
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeRestoreWorkshopState(
+        JNIEnv* env, jobject, jlong handle, jstring json) {
+    auto* renderer = FromHandle(handle);
+    if (!renderer || !json) return JNI_FALSE;
+    const char* chars = env->GetStringUTFChars(json, nullptr);
+    if (!chars) return JNI_FALSE;
+    std::string state(chars);
+    env->ReleaseStringUTFChars(json, chars);
+    return renderer->RestoreWorkshopState(state) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
 Java_com_example_cylinderworks_engine_NativeBridge_nativeSetAssemblyJson(JNIEnv* env, jclass, jlong handle, jstring json) {
     auto* renderer = FromHandle(handle);
     if (!renderer || !json) return;

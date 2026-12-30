@@ -18,8 +18,18 @@ public:
     // the framed engine without distorting perspective.
     void SetProjectionOffset(float ndcX, float ndcY);
 
+    // Store only the orbit, never the viewport or the current lens shift.
+    struct View {
+        Vec3 target;
+        float distance, yaw, pitch;
+    };
+    View CurrentView() const { return {target_, distance_, yaw_, pitch_}; }
+    void Interpolate(const View& from, const View& to, float progress);
+
     // Width and height are measured in world units at the focal plane.
     void Frame(Vec3 target, float width, float height, float yaw, float pitch);
+    // Perspective fit in the usable fraction of a lens-shifted viewport.
+    View FitBounds(Vec3 lo, Vec3 hi, float yaw, float pitch, Vec2 usable) const;
 
     // Unprojects normalized viewport coords (0..1, origin top-left) to a world ray.
     void ScreenRay(float nx, float ny, Vec3& origin, Vec3& direction) const;
@@ -47,8 +57,9 @@ private:
     float ndcOffsetY_{0.0f};
 
     static constexpr float kFov = 30.0f;
-    float minDistance_{.7f};
-    float maxDistance_{64.0f};
+    // From a ring end gap to an entire expansion chamber on a narrow phone.
+    static constexpr float kMinDistance = .02f;
+    static constexpr float kMaxDistance = 1024.f;
 };
 
 }  // namespace engine

@@ -20,6 +20,15 @@ public:
     // GLB parts are drawn unchanged. Multi-cylinder builds additionally get the
     // shared inline chassis (base rails, crossmembers, bearing collars).
     void SetCustomGeometry(const Geometry2T* geometry, bool custom, int cylinders = 1);
+    // GL thread, after SetCustomGeometry. -1 restores normal rendering; 0 intact,
+    // 1 head off, 2 barrel off, 3/4 loose rings squared up in the removed liner.
+    void SetWorkbench(const Geometry2T& geo, const EngineAssemblySpec& spec,
+                      int stage, int cylinder, double wear);
+    struct Bounds { Vec3 min, max; float yaw, pitch; };
+    // Selected module's already-offset poses, or unshifted TDC if null. Bounds
+    // in app units before plane offset, angles in degrees. -1 = whole top end.
+    static Bounds WorkbenchBounds(const Geometry2T& geo, const EngineAssemblySpec& spec,
+                                  int stage, int cylinder, int part, const Pose* poses = nullptr);
     bool CustomGeometry() const { return custom_; }
     bool InlineGeometry() const { return inline_; }
     int ProceduralTriangles() const { return proceduralTriangles_; }
@@ -36,7 +45,8 @@ public:
                     float clipZ = 2.0f);
 
     // CPU ray-triangle picking against visible opaque parts (ignores gas and stand).
-    // Returns control part group (0..6) or -1 if nothing hit.
+    // Returns control group (0..6), or (cylinder+1)*100 + group/TopPart2T
+    // while in Build. A miss is always -1.
     int Pick(const Vec3& rayOrigin, const Vec3& rayDir, const Vec3& offset,
              const Pose* poses, int poseCount, unsigned visible,
              bool assembled = false, float clipZ = 2.0f) const;
@@ -52,6 +62,8 @@ private:
         int gas{};
         int tag{};          // 1 sleeve/liner, 2 head casting; 0 other GLB parts
         bool procedural{};
+        bool bench{};
+        int part = -1;
         bool pipe{};        // exhaust expansion chamber; drawn for stock and custom
         bool stand{};       // workshop bench stand; always drawn grounded under case
         unsigned modes{};   // section / closed assembly variants
@@ -65,7 +77,17 @@ private:
     };
     bool CreateBatch(Batch& batch, const void* vertices, size_t vertexCount,
                      const uint32_t* indices, size_t indexCount);
-    void ReleaseProcedural();
+    void Append(const std::vector<ProceduralBatch>& batches, bool bench = false);
+    void ReleaseProcedural(bool benchOnly = false);
+    bool Active(const Batch& batch) const;
+    Mat4 Model(const Batch& batch, const Pose* poses, int cylinder, int count) const;
+    void Material(const Batch& batch, int cylinder) const;
+    int PickModules(const Vec3& origin, const Vec3& direction, const Pose* poses,
+                    int poseCount, int cylinders, unsigned visible, unsigned mode, float clipZ) const;
+    int stage_ = -1, cylinder_ = 0;
+    float wear_ = 0;
+    double crownY_ = 0, deckDelta_ = 0;
+    std::array<double, 16> benchKey_{};
     std::vector<Batch> meshes_;
     ShaderProgram shader_;
     GLint vp_{}, model_{}, eye_{}, material_{}, color_{}, tier_{}, gas_{}, cycle_{}, offset_{}, engine_{};

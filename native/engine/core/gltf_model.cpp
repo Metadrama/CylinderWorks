@@ -195,6 +195,7 @@ bool LookupPalette(const char* name, float albedo[3], float& metal, float& rough
         {"section","e35a32",.30f,.34f}, {"casting","738499",.65f,.46f},
         {"intake","2ebcda",.48f,.29f}, {"exhaust","eb6445",.53f,.32f},
         {"ceramic","fbfaf4",.0f,.20f}, {"brass","ecbb69",.73f,.27f},
+        {"iron","68788a",.78f,.32f},
     };
     if (!name) return false;
     for (const auto& e : kTable) {
@@ -332,18 +333,40 @@ bool GltfModel::CreateBatch(Batch& b, const void* vertices, size_t vertexCount,
     return true;
 }
 
-void GltfModel::ReleaseProcedural() {
-    for (size_t i = 0; i < meshes_.size();) {
-        if (!meshes_[i].procedural) { ++i; continue; }
-        auto& b = meshes_[i];
+void GltfModel::Append(const std::vector<ProceduralBatch>& batches, bool bench) {
+    for (const auto& pb : batches) {
+        if (pb.vertices.empty() || pb.indices.empty()) continue;
+        Batch b;
+        b.joint = pb.joint;
+        b.procedural = true;
+        b.bench = bench;
+        b.part = pb.part;
+        b.pipe = pb.pipe;
+        b.stand = pb.stand;
+        b.modes = pb.modes;
+        if (!LookupPalette(pb.material, b.albedo, b.metal, b.rough)) continue;
+        if (!CreateBatch(b, pb.vertices.data(), pb.vertices.size(), pb.indices.data(), pb.indices.size()))
+            continue;
+        proceduralTriangles_ += static_cast<int>(pb.indices.size() / 3);
+        meshes_.push_back(std::move(b));
+    }
+}
+
+void GltfModel::ReleaseProcedural(bool benchOnly) {
+    meshes_.erase(std::remove_if(meshes_.begin(), meshes_.end(), [&](Batch& b) {
+        if (!b.procedural || (benchOnly && !b.bench)) return false;
         glDeleteVertexArrays(1, &b.vao);
         glDeleteBuffers(1, &b.vbo);
         glDeleteBuffers(1, &b.ebo);
-        meshes_.erase(meshes_.begin() + static_cast<long>(i));
+        proceduralTriangles_ -= b.count/3;
+        return true;
+    }), meshes_.end());
+    benchKey_ = {};
+    stage_ = -1;
+    if (!benchOnly) {
+        inline_ = false;
+        fullShell_ = false;
     }
-    proceduralTriangles_ = 0;
-    inline_ = false;
-    fullShell_ = false;
 }
 
 void GltfModel::Destroy() {
@@ -353,6 +376,8 @@ void GltfModel::Destroy() {
         glDeleteBuffers(1,&b.ebo);
     }
     meshes_.clear();
+    stage_ = -1;
+    benchKey_ = {};
     shader_.Destroy();
     bindings_ = kBinding;
     joints_ = JointCount;
@@ -376,26 +401,8 @@ void GltfModel::SetCustomGeometry(const Geometry2T* geometry, bool custom, int c
     roofY_ = 1.655f;
     sparkPosY_ = 1.615f;
     if (!shader_.Id()) return;
-    const auto append = [&](const std::vector<ProceduralBatch>& batches) {
-        for (const auto& pb : batches) {
-            if (pb.vertices.empty() || pb.indices.empty()) continue;
-            Batch b;
-            b.joint = pb.joint;
-            b.gas = 0;
-            b.tag = 0;
-            b.procedural = true;
-            b.pipe = pb.pipe;
-            b.stand = pb.stand;
-            b.modes = pb.modes;
-            if (!LookupPalette(pb.material, b.albedo, b.metal, b.rough)) continue;
-            if (!CreateBatch(b, pb.vertices.data(), pb.vertices.size(), pb.indices.data(), pb.indices.size()))
-                continue;
-            proceduralTriangles_ += static_cast<int>(pb.indices.size() / 3);
-            meshes_.push_back(b);
-        }
-    };
     if (custom && geometry && !geometry->IsStock()) {
-        append(BuildParametric2T(*geometry));
+        Append(BuildParametric2T(*geometry));
         custom_ = true;
         fullShell_ = geometry->fullShell;
         boreRadius_ = static_cast<float>(geometry->bore * 0.005);
@@ -403,7 +410,7 @@ void GltfModel::SetCustomGeometry(const Geometry2T* geometry, bool custom, int c
         sparkPosY_ = std::max(1.6f, roofY_ - .0352f);
     }
     if (cylinders > 1) {
-        append(BuildInline2T(cylinders, geometry ? *geometry : StockGeometry2T()));
+        Append(BuildInline2T(cylinders, geometry ? *geometry : StockGeometry2T()));
         inline_ = true;
     }
     // The expansion chamber is always procedural so stock, custom and inline
@@ -414,8 +421,152 @@ void GltfModel::SetCustomGeometry(const Geometry2T* geometry, bool custom, int c
     pipePivotY_ = static_cast<float>((pipeGeometry.fullShell
         ? (pipeGeometry.portBottomY + pipeGeometry.exhaustRoofY) * .5
         : (reed::portBottomY + reed::exhaustRoofY) * .5) * .01);
-    append(BuildExpansionChamber2T(pipeGeometry));
-    append(BuildBenchStand2T(cylinders, pipeGeometry));
+    Append(BuildExpansionChamber2T(pipeGeometry));
+    Append(BuildBenchStand2T(cylinders, pipeGeometry));
+}
+
+void GltfModel::SetWorkbench(const Geometry2T& g, const EngineAssemblySpec& spec,
+                             int stage, int cylinder, double wear) {
+    if (engineId_ != 1 || !shader_.Id()) return;
+    if (stage < 0) {
+        if (stage_ >= 0) ReleaseProcedural(true);
+        return;
+    }
+    // SetCustomGeometry invalidates this cache. Spec-only changes need not
+    // churn the pipe/chassis or re-upload meshes for every pose or wear tick.
+    const auto t = spec.topEnd.Clamped();
+    const auto s = spec.gaskets.Clamped();
+    const std::array<double,16> key = {g.bore,g.stroke,g.pinY,g.chamberRoofY,g.exhaustRoofY,
+        g.transferRoofY,s.baseGasketMm,s.headGasketMm,double(s.baseMaterial),double(s.headMaterial),
+        t.coldClearanceMm,double(t.ringCount),double(t.ringProfile),double(t.ringCoating),
+        TopEndLayout2T(g,spec).gap,g.portBottomY};
+    if (key != benchKey_) {
+        ReleaseProcedural(true);
+        Append(BuildWorkbench2T(g,spec),true);
+        benchKey_ = key;
+    }
+    stage_ = std::min(stage,4);
+    cylinder_ = std::clamp(cylinder,0,EngineConfig::kCylindersMax-1);
+    wear_ = std::isfinite(wear) ? float(std::clamp(wear,0.,1.)) : 0.f;
+    crownY_ = g.crownY;
+    deckDelta_ = s.BaseDeltaMm();
+}
+
+namespace {
+bool Ring(int part) { return part == TopRing2 || part == SecondRing2; }
+
+// Lift the liner skirt (43 mm at rest) clear of even a TDC piston. Once
+// squared in the bore, rings follow the liner, not the connecting rod.
+Mat4 ServicePose(const Pose* poses, int joint, int part, int stage, double crown, double delta) {
+    const bool loose = stage >= 3 && Ring(part);
+    Mat4 model = poses ? poses[loose ? Housing2 : joint].model : Mat4::Identity();
+    if (stage <= 0) return model;
+    const double lift = stage >= 2 ? crown-43.+16. : 0.;
+    double dy = 0;
+    if (loose) dy = lift+delta;
+    else if (part == Barrel2 || part == Liner2 || part == kBinding2T[Ports2].control) dy = lift;
+    else if (part == BaseGasket2 && stage >= 2) dy = 26.;
+    else if (part == HeadGasket2) dy = lift+18.;
+    else if (part == Head2 || part == Plug2) dy = lift+40.;
+    else if (part == Fasteners2) dy = lift+85.;
+    model.data[13] += float(dy*.01);
+    return model;
+}
+} // namespace
+
+GltfModel::Bounds GltfModel::WorkbenchBounds(const Geometry2T& g, const EngineAssemblySpec& spec,
+                                              int stage, int cylinder, int part, const Pose* poses) {
+    const TopEndLayout2T d(g,spec);
+    const double r = g.bore*.5;
+    const double flange = g.barrelOuterRadius+4.;
+    const double lip = std::max(flange,r+16.);
+    const double baseH = spec.gaskets.Clamped().baseGasketMm;
+    const bool bank = cylinder > 0 || (poses && poses[Housing2].model.data[14] != 0.f);
+    const auto box = [&](int id, double radius, double bottom, double top, float pitch = 15.f) {
+        const int joint = id >= PistonBody2 && id <= SecondRing2 ? Piston2 : Housing2;
+        const auto m = ServicePose(poses,joint,id,stage,g.crownY,d.deck-g.crownY);
+        // Housing and piston are translation-only joints including the bank offset.
+        const Vec3 p{m.data[12],m.data[13],m.data[14]};
+        const float a = float(radius*.01);
+        const float yaw = bank ? -48.f : -23.f;
+        return Bounds{p+Vec3{-a,float(bottom*.01),-a},p+Vec3{a,float(top*.01),a},yaw,pitch};
+    };
+    const auto component = [&](int id) -> Bounds {
+        switch (id) {
+        case Head2: return box(id,r+21,d.headBase,d.headBase+27);
+        case Plug2: return box(id,9.6*std::clamp(r/27.,1.,1.35),g.chamberRoofY-3.2,d.headBase+65,7);
+        case Fasteners2: return box(id,d.stud+6.3,d.headBase-8,d.headBase+32,37);
+        case HeadGasket2: return box(id,lip+.4,d.deck,d.headBase,26);
+        case Barrel2: return box(id,std::max(lip,r+20),d.base+baseH,d.deck);
+        case Liner2: return box(id,g.linerOuterRadius,43,d.deck,24);
+        case BaseGasket2: return box(id,flange+.5,d.base,d.base+baseH,26);
+        case WristPin2: {
+            auto b = box(id,d.pinHalf,g.pinY-9.45,g.pinY+9.45,5);
+            b.min.x += float((d.pinHalf-9.45)*.01);
+            b.max.x -= float((d.pinHalf-9.45)*.01);
+            b.yaw = bank ? -42.f : -11.f;
+            return b;
+        }
+        case TopRing2: case SecondRing2: {
+            const double y = g.crownY-d.RingOffset(id);
+            auto b = box(id,r,y-d.ringHeight*.5,y+d.ringHeight*.5,6);
+            if (stage < 3) return b;
+            // Look from inside the bore at the two filed ends. Both splits
+            // face the retained half of the liner in section view.
+            const double a = d.GapAngle(id);
+            const double mid = r-d.ringDepth*.5;
+            const double cut = d.gap < 2*(r-d.ringDepth) ? std::asin(d.gap/(2*mid)) : d.gap/(2*r);
+            const float radius = float(mid*std::cos(cut)*.01);
+            const Vec3 center = (b.min+b.max)*.5f + Vec3{float(std::cos(a)),0,float(std::sin(a))}*radius;
+            const float w = float(std::max(3.,r*std::sin(cut)+1.7)*.01);
+            const Vec3 half{w,.016f,w};
+            return {center-half,center+half,id == TopRing2 ? 45.f : -45.f,34.f};
+        }
+        default: return box(PistonBody2,d.pistonRadius,g.crownY-g.pistonHeight,g.crownY,10);
+        }
+    };
+    if (part == SecondRing2 && spec.topEnd.ringCount == 1) part = TopRing2;
+    if (part >= Head2 && part <= BaseGasket2) return component(part);
+    auto all = component(Head2);
+    for (int id : {Plug2,Fasteners2,Barrel2,Liner2,BaseGasket2,PistonBody2}) {
+        const auto b = component(id);
+        all.min = {std::min(all.min.x,b.min.x),std::min(all.min.y,b.min.y),std::min(all.min.z,b.min.z)};
+        all.max = {std::max(all.max.x,b.max.x),std::max(all.max.y,b.max.y),std::max(all.max.z,b.max.z)};
+    }
+    return all;
+}
+
+bool GltfModel::Active(const Batch& b) const {
+    if (b.stand) return false;
+    if (b.bench) return stage_ >= 0;
+    if (stage_ >= 0 && !b.pipe && !b.gas && b.joint != InlineHousing2) {
+        const int control = bindings_[b.joint].control;
+        if (control == 2 || control == 3 || control == 5) return false;
+    }
+    if (b.procedural) return custom_ || b.pipe;
+    if (!custom_) return true;
+    if (fullShell_) return b.gas || b.joint == CrankEndLeft2 || b.joint == CrankEndRight2;
+    return !b.tag && b.joint > Piston2;
+}
+
+Mat4 GltfModel::Model(const Batch& b, const Pose* poses, int cylinder, int count) const {
+    if (b.bench && cylinder == cylinder_)
+        return ServicePose(poses,b.joint,b.part,stage_,crownY_,deckDelta_);
+    Mat4 m = poses[b.joint].model;
+    if (b.pipe && count > 1) {
+        const float k = cylinder-(count-1)*.5f;
+        const float fan = -std::clamp(k*Radians(4.5f),-Radians(9.5f),Radians(9.5f));
+        m = Multiply(m,About({pipePivotX_,pipePivotY_,0},Mat4::RotateY(fan)));
+    }
+    return m;
+}
+
+void GltfModel::Material(const Batch& b, int cylinder) const {
+    // One scalar for the entire selected ring pack, not a spatial damage map.
+    const float wear = cylinder == cylinder_ && Ring(b.part) ? wear_ : 0.f;
+    const float shade = stage_ >= 0 && cylinder != cylinder_ ? .38f : 1.f-.55f*wear;
+    glUniform3f(color_,shade*b.albedo[0],shade*b.albedo[1],shade*b.albedo[2]);
+    glUniform2f(material_,b.metal,b.rough+.45f*wear);
 }
 
 void GltfModel::Draw(const Mat4& vp, const Vec3& offset, const Vec3& camera,
@@ -426,7 +577,7 @@ void GltfModel::Draw(const Mat4& vp, const Vec3& offset, const Vec3& camera,
     const unsigned mode = closed ? kClosed : kSection;
     // No emissive spill onto closed fins or gas billboards across the shell.
     // Removing the housing deliberately reveals the running mechanism and charge.
-    const bool gas = (visible & (1u << 6)) && !(closed && (visible & (1u << 3)));
+    const bool gas = stage_ <= 0 && (visible & (1u << 6)) && !(closed && (visible & (1u << 3)));
     float heat = 0, spark = 0;
     for (int i = 0; gas && i < poseCount && i < joints_; ++i) {
         if (bindings_[i].gas == 4) heat = pose[i].strength;
@@ -462,20 +613,7 @@ void GltfModel::Draw(const Mat4& vp, const Vec3& offset, const Vec3& camera,
     }
     setClip(true);
     const auto accepts = [&](const Batch& b) -> bool {
-        if (b.stand) return false;
-        if (b.procedural) {
-            if (!custom_ && !b.pipe) return false;
-        } else if (custom_) {
-            if (fullShell_) {
-                // Oversize shells are rebuilt end to end; retain only gas and shaft ends.
-                if (b.gas == 0 && b.joint != CrankEndLeft2 && b.joint != CrankEndRight2)
-                    return false;
-            } else if (b.tag != 0 || b.joint <= Piston2) {
-                // The parameterised build replaces the moving group, liner and head.
-                return false;
-            }
-        }
-        if (b.joint < 0 || b.joint >= poseCount) return false;
+        if (b.joint < 0 || b.joint >= poseCount || !Active(b)) return false;
         const auto& joint = pose[b.joint];
         const auto& binding = bindings_[b.joint];
         if (!(b.modes & mode) || !(visible & (1u << binding.control)) ||
@@ -486,10 +624,9 @@ void GltfModel::Draw(const Mat4& vp, const Vec3& offset, const Vec3& camera,
     // chamber) appended after GLB gas batches never inherit gas shading/blend.
     for (const auto& b : meshes_) {
         if (b.gas != 0 || !accepts(b)) continue;
-        const auto& joint = pose[b.joint];
-        glUniform3fv(color_, 1, b.albedo);
-        glUniform2f(material_, b.metal, b.rough);
-        glUniformMatrix4fv(model_, 1, GL_FALSE, joint.model.Ptr());
+        Material(b,0);
+        const auto model = Model(b,pose,0,1);
+        glUniformMatrix4fv(model_, 1, GL_FALSE, model.Ptr());
         glBindVertexArray(b.vao);
         glDrawElements(GL_TRIANGLES, b.count, GL_UNSIGNED_INT, nullptr);
     }
@@ -528,7 +665,7 @@ void GltfModel::DrawInline(const Mat4& vp, const Vec3& offset, const Vec3& camer
     if (meshes_.empty() || !poses || !info || cylinders < 1 || engineId_ != 1) return;
     const bool closed = assembled;
     const unsigned mode = closed ? kClosed : kSection;
-    const bool gas = (visible & (1u << 6)) && !(closed && (visible & (1u << 3)));
+    const bool gas = stage_ <= 0 && (visible & (1u << 6)) && !(closed && (visible & (1u << 3)));
     const int J = joints_;
     const bool useClip = clipZ < 1.9f;
     glUseProgram(shader_.Id());
@@ -561,15 +698,7 @@ void GltfModel::DrawInline(const Mat4& vp, const Vec3& offset, const Vec3& camer
         if (b.joint < 0 || b.joint >= J) return false;
         if (b.joint == InlineHousing2 || b.joint == CrankEndLeft2 || b.joint == CrankEndRight2)
             return false;
-        if (b.procedural) {
-            if (!custom_ && !b.pipe) return false;
-        } else if (custom_) {
-            if (fullShell_) {
-                if (b.gas == 0) return false;
-            } else if (b.tag != 0 || b.joint <= Piston2) {
-                return false;
-            }
-        }
+        if (!Active(b)) return false;
         const auto& binding = bindings_[b.joint];
         if (!(b.modes & mode) || !(visible & (1u << binding.control))) return false;
         return true;
@@ -617,18 +746,8 @@ void GltfModel::DrawInline(const Mat4& vp, const Vec3& offset, const Vec3& camer
             if (b.gas != 0 || !moduleAccepts(b)) continue;
             const auto& joint = poseAt(i,b.joint);
             if (std::abs(joint.strength) < 1e-5f) continue;
-            Mat4 model = joint.model;
-            if (b.pipe && cylinders > 1) {
-                // Spread inline expansion chambers about each exhaust port so
-                // neighbouring bellies do not occupy the same space.
-                const float k = i - (cylinders - 1) * 0.5f;
-                const float fan = -std::clamp(k * Radians(4.5f),
-                                              -Radians(9.5f), Radians(9.5f));
-                model = Multiply(model,
-                    About({pipePivotX_, pipePivotY_, 0.f}, Mat4::RotateY(fan)));
-            }
-            glUniform3fv(color_,1,b.albedo);
-            glUniform2f(material_,b.metal,b.rough);
+            const Mat4 model = Model(b,poses+i*J,i,cylinders);
+            Material(b,i);
             glUniformMatrix4fv(model_,1,GL_FALSE,model.Ptr());
             glBindVertexArray(b.vao);
             glDrawElements(GL_TRIANGLES,b.count,GL_UNSIGNED_INT,nullptr);
@@ -725,81 +844,33 @@ int GltfModel::Pick(const Vec3& rayOrigin, const Vec3& rayDir, const Vec3& offse
     if (meshes_.empty() || !pose) return -1;
     const bool closed = engineId_ == 1 && assembled;
     const unsigned mode = closed ? kClosed : kSection;
-    const bool useClip = clipZ < 1.9f;
-    const Vec3 ro = rayOrigin - offset;
-    float bestT = 1e9f;
-    int bestPart = -1;
-    for (const auto& b : meshes_) {
-        if (b.gas != 0 || b.stand || b.cpuIdx.empty()) continue;
-        if (b.procedural) {
-            if (!custom_ && !b.pipe) continue;
-        } else if (custom_) {
-            if (fullShell_) {
-                if (b.joint != CrankEndLeft2 && b.joint != CrankEndRight2) continue;
-            } else if (b.tag != 0 || b.joint <= Piston2) {
-                continue;
-            }
-        }
-        if (b.joint < 0 || b.joint >= poseCount) continue;
-        const auto& joint = pose[b.joint];
-        const auto& binding = bindings_[b.joint];
-        if (!(b.modes & mode) || !(visible & (1u << binding.control)) ||
-            std::abs(joint.strength) < 1e-5f) continue;
-        Vec3 lo, ld;
-        if (!InverseTransformRay(joint.model, ro, rayDir, lo, ld)) continue;
-        if (!RayAabb(lo, ld, b.aabbMin, b.aabbMax, bestT)) continue;
-        const float* pos = b.cpuPos.data();
-        const size_t n = b.cpuIdx.size();
-        for (size_t k = 0; k + 2 < n; k += 3) {
-            const uint32_t i0 = b.cpuIdx[k] * 3, i1 = b.cpuIdx[k + 1] * 3, i2 = b.cpuIdx[k + 2] * 3;
-            const Vec3 v0{pos[i0], pos[i0 + 1], pos[i0 + 2]};
-            const Vec3 v1{pos[i1], pos[i1 + 1], pos[i1 + 2]};
-            const Vec3 v2{pos[i2], pos[i2 + 1], pos[i2 + 2]};
-            float t = 0.0f;
-            if (RayTriangle(lo, ld, v0, v1, v2, t) && t < bestT) {
-                if (useClip) {
-                    const Vec3 hitW = ro + rayDir * t;
-                    if (hitW.z > clipZ) continue;
-                }
-                bestT = t;
-                bestPart = binding.control;
-            }
-        }
-    }
-    return bestPart;
+    return PickModules(rayOrigin-offset,rayDir,pose,poseCount,1,visible,mode,clipZ);
 }
 
 int GltfModel::PickInline(const Vec3& rayOrigin, const Vec3& rayDir, const Vec3& offset,
                           const Pose* poses, int cylinders, unsigned visible,
                           bool assembled, float clipZ) const {
     if (meshes_.empty() || !poses || cylinders < 1 || engineId_ != 1) return -1;
-    const unsigned mode = assembled ? kClosed : kSection;
+    return PickModules(rayOrigin-offset,rayDir,poses,joints_,cylinders,visible,
+                       assembled ? kClosed : kSection,clipZ);
+}
+
+int GltfModel::PickModules(const Vec3& ro, const Vec3& rayDir, const Pose* poses,
+                           int J, int cylinders, unsigned visible, unsigned mode, float clipZ) const {
     const bool useClip = clipZ < 1.9f;
-    const Vec3 ro = rayOrigin - offset;
-    const int J = joints_;
     float bestT = 1e9f;
     int bestPart = -1;
     for (int i = 0; i < cylinders; ++i) {
         for (const auto& b : meshes_) {
             if (b.gas != 0 || b.stand || b.cpuIdx.empty()) continue;
-            if (b.joint < 0 || b.joint >= J || b.joint == InlineHousing2 ||
-                b.joint == CrankEndLeft2 || b.joint == CrankEndRight2) continue;
-            if (b.procedural) {
-                if (!custom_ && !b.pipe) continue;
-            } else if (custom_) {
-                if (fullShell_) continue;
-                if (b.tag != 0 || b.joint <= Piston2) continue;
-            }
+            if (b.joint < 0 || b.joint >= J || !Active(b)) continue;
+            if (cylinders > 1 && (b.joint == InlineHousing2 || b.joint == CrankEndLeft2 ||
+                                  b.joint == CrankEndRight2)) continue;
             const auto& binding = bindings_[b.joint];
             if (!(b.modes & mode) || !(visible & (1u << binding.control))) continue;
             const auto& joint = poses[i * J + b.joint];
             if (std::abs(joint.strength) < 1e-5f) continue;
-            Mat4 model = joint.model;
-            if (b.pipe && cylinders > 1) {
-                const float k = i - (cylinders - 1) * 0.5f;
-                const float fan = -std::clamp(k * Radians(4.5f), -Radians(9.5f), Radians(9.5f));
-                model = Multiply(model, About({pipePivotX_, pipePivotY_, 0.f}, Mat4::RotateY(fan)));
-            }
+            const auto model = Model(b,poses+i*J,i,cylinders);
             Vec3 lo, ld;
             if (!InverseTransformRay(model, ro, rayDir, lo, ld)) continue;
             if (!RayAabb(lo, ld, b.aabbMin, b.aabbMax, bestT)) continue;
@@ -817,7 +888,8 @@ int GltfModel::PickInline(const Vec3& rayOrigin, const Vec3& rayDir, const Vec3&
                         if (hitW.z > clipZ) continue;
                     }
                     bestT = t;
-                    bestPart = binding.control;
+                    const int id = b.part >= 0 ? b.part : binding.control;
+                    bestPart = stage_ < 0 ? binding.control : (i+1)*100+id;
                 }
             }
         }

@@ -1,4 +1,48 @@
-# CylinderWorks — handover notes (2026-12-27, v0.13.0)
+# CylinderWorks — handover notes (2026-12-28, v2.0.0-alpha.3)
+
+Repo: `github.com/Metadrama/CylinderWorks`, default branch `master`.
+Working branch: **`feature/workbench-alpha3`**, cut from `v2/spatial-workbench` `9aa4f03` (which includes PR #12's UI reorganisation). Local checkout: `/home/admin/workspace/CylinderWorks`.
+Current version: **2.0.0-alpha.3** (`pubspec.yaml` versionCode 17, label `CylinderWorks 2 α3`, offline).
+Delivery directory: `/home/admin/workspace/`.
+
+## What landed in alpha.3 (workbench, auto-framing, ring repair)
+
+| area | change |
+|---|---|
+| Workbench shell | `lib/main.dart` rewritten: full-screen 3D bench stays mounted; header bar, contextual part card, one inspector surface, `Run / Lab / Build / Repair` dock with hand-crank, timing roll and section cut as collapsible drawers; back navigation pops the job instead of leaving it; keyboard/safe-area-aware viewport insets (`_syncInsets`) measured from the actual dock (`SizeChangedLayoutNotifier`). Dark engineering theme with amber/teal accents in `lib/ui/instruments.dart`. |
+| Auto-framing camera | `SceneRenderer::BenchFocus(target, animate)` in `scene_renderer.cpp`/`camera.cpp`: native interpolated framing from real part bounds (`GltfModel::WorkbenchBounds`) including macro ring-gap views; manual orbit/pan/zoom/pick cancels instantly; reframe after inset/viewport changes; `-1` enters without moving, `-2` restores the pre-Bench view; reduced-motion snaps. |
+| Top-end model | `parametric_2t.cpp`/`gltf_model.cpp`: head, plug, fasteners, head/base gaskets, barrel, liner, piston, pin and both rings as separately pickable parts (`100*(cylinder+1)+id`, ids 10–20); staged teardown (0 intact → 1 head off → 2 barrel lifted with ports → 3/4 rings squared in the lifted liner at true scale with the effective cold gap, including out-of-range values); wear shading; inline neighbours dimmed; pick/draw/clip share transforms for stock, custom and full-shell builds. |
+| Fitted-part physics | `engine_spec.h`/`cold_start.cpp`: per-slot ring fit (nominal bore + filed gap), ring vs. bore wear split, effective cold end gap `EffectiveColdEndGapMm`, blow-by, dual-node thermal, gasket/torque/seal/fuel/oil mechanisms; `HealthState::ToJson/FromJson`; `RestoreHealthAt`, `FittedTopEnd(slot)`, `ColdRingGapMm(slot)`. |
+| Shop diagnostics | `RunDiagnostics()` rebuilt as an isolated air-only motored test at 300 rpm, 20 °C, spark and fuel inhibited, 3 settling cycles + 1 measured full cycle; reports gauge pressure, leak-down split (rings vs. head gasket), crankcase hold, live clearances, `valid`/`focusCylinder`/`motoringRpm`; never mutates live state. |
+| Repair workflow | `EngineCore::BenchCommand` (flat JSON, `native/engine/core/bench_state.h`): `enter/exit/preview/apply/spec/practice/beginRepair/test/stage/fit/finish/cancel/service`; jobs run on an isolated `ColdStart` copy — only `finish` installs rings on the selected cylinder; practice (54.50 mm rebore with 54.00 mm rings) never touches the build; starting, pulls and engine switches are blocked while a job is open; partial-record validation, atomic apply. `lib/rebuild/repair.dart` is the guided inspector with before/after readings and stale-result invalidation. |
+| Machining semantics | A bore change (Build → Apply) **keeps the installed rings** — the gap widens by π × Δbore. A **full rebuild renews parts with rings matched to the bore** (`ColdStart::Rebuild` zeroes the stale fit). Targeted ring service keeps other cylinders' fits and unrelated damage. |
+| Persistence | `workshop.json` schema v2 (atomic, versioned, `.bak` recovery, stale-writer rejection) on Android (`WorkshopStore.kt`) and Linux (`workshop_store.h`): installed 2T config/tune/spec + all five health slots + legacy library/reference migration. `EngineCore::WorkshopState/RestoreWorkshopState` round-trips exactly. |
+| Flutter Build | Staged parts/fluids editor (`lib/ui/parts_editor.dart`, `bench_specs.dart` rewrite): fitted vs. draft comparison, preview (render-only spec cache, never `SetConfig`), one-shot Apply, per-cylinder inspection focus, contextual camera targets on field focus, Repair link. `bench_channel.dart` is the shared command wrapper. |
+
+## Validation status (alpha.3)
+
+- Flutter: `flutter test --no-pub` — **90/90 passed**; `flutter analyze --no-pub --no-fatal-infos` — 0 errors/warnings (pre-existing `material.dart` deprecation infos only).
+- Native optimized: all 12 suites (`bench_session`, `cold_start`, `cutaway`, `dyno`, `health`, `two_stroke`, `throttle`, `engine_audio`, `multi_cylinder`, `powerband`, `teardown`, `workbench_physics`) — see `bash scripts/test_native.sh`.
+- Key numbers: practice 54.50/54.00 → **7.41 bar gauge, 59.3 % leak, 1.851 mm gap**; matched rings → **14.18 bar, 1.5 %, 0.280 mm**; ring-only repair restores compression while preserving unrelated slot damage; `bench_session_test` proves preview isolation, blocked starts/pulls during teardown, finish-only commit, cancel-restore and exact restart round-trip.
+- Linux debug app driven under Xvfb through launch → Build → parts → repair flow (screenshots captured; content verified by pixel statistics — the sandbox cannot display images to the operator).
+- Physical S21 Ultra test of the alpha.3 APK remains operator-tested only.
+
+## Known limits / intentional behavior
+
+- The rebore-keeps-old-rings semantics is deliberate: build a 90 mm bore from a 54 mm engine and compression collapses until rings are fitted (Build parts editor, ring service, or a full rebuild). This is the product story, not a bug.
+- `Invalid mesh 3/5` log lines during bench-mode GLB draws are non-fatal (suppressed stock casting meshes).
+- Diagnostics are simulated (air-only model at 20 °C); ring-gap geometry, blow-by and gasket maps remain heuristic calibration, not measured data for a named engine.
+- Android still uses the development debug signing certificate.
+
+## Open / next
+
+- S21 Ultra portrait/landscape, thermals, speaker and controller checks of `CylinderWorks-2.0.0-alpha.3-arm64.apk`.
+- Push `feature/workbench-alpha3` to GitHub (sandbox `git push` is blocked; use the Git Data API / another machine) and open a PR against `v2/spatial-workbench` or `master`; decide the alpha.3 GitHub pre-release.
+- Later: 4-stroke hybrid top end, more lessons (seal aging, detonation, cold seizure), diegetic shop instruments, calibration against a measured engine.
+
+---
+
+# Earlier: handover notes (2026-12-27, v0.13.0)
 
 Repo: `github.com/Metadrama/CylinderWorks`, default branch `master`.
 Local checkout: `/home/admin/workspace/CylinderWorks`, `master` tracking `origin/master`.

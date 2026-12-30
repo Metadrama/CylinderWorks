@@ -57,7 +57,11 @@ class InstrumentField extends StatelessWidget {
 class PrecisionReel extends StatefulWidget {
   const PrecisionReel({super.key, required this.label, required this.unit,
     required this.value, required this.applied, required this.min, required this.max,
-    required this.onChanged, this.step = .01, this.decimals = 2, this.description});
+    required this.onChanged, this.step = .01, this.decimals = 2, this.description,
+    this.onFocus});
+
+  /// Called when the control is engaged, never from an individual reel tick.
+  final VoidCallback? onFocus;
 
   final String label, unit;
   final String? description;
@@ -76,7 +80,15 @@ class _PrecisionReelState extends State<PrecisionReel> {
   int get _first => (widget.min / widget.step - 1e-8).ceil();
   int get _last => (widget.max / widget.step + 1e-8).floor();
   int get _tick => (widget.value / widget.step).round().clamp(_first, _last);
-  double _value(int tick) => tick * (widget.step * 100).round() / 100;
+  double _value(int tick) => double.parse((tick * widget.step).toStringAsFixed(widget.decimals));
+
+  void _engage() {
+    if (_focus.hasFocus) {
+      widget.onFocus?.call();
+    } else {
+      _focus.requestFocus();
+    }
+  }
   String _text(int tick) => _value(tick).toStringAsFixed(widget.decimals);
   String _reading(int tick) => '${_text(tick)} ${widget.unit}';
 
@@ -95,6 +107,7 @@ class _PrecisionReelState extends State<PrecisionReel> {
   }
 
   Future<void> _enter() async {
+    widget.onFocus?.call();
     final field = GlobalKey<FormFieldState<String>>();
     double? parse(String? text) => double.tryParse((text ?? '').trim().replaceAll(',', '.'));
     final value = await showDialog<double>(
@@ -139,6 +152,7 @@ class _PrecisionReelState extends State<PrecisionReel> {
   void _wheel(PointerSignalEvent event) {
     if (event is! PointerScrollEvent) return;
     GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      if (widget.onFocus != null && !_focus.hasFocus) _focus.requestFocus();
       final delta = event.scrollDelta;
       _move(_tick + (delta.dx.abs() > delta.dy.abs() ? delta.dx : delta.dy).sign.toInt());
     });
@@ -170,6 +184,7 @@ class _PrecisionReelState extends State<PrecisionReel> {
         },
         child: FocusableActionDetector(
           focusNode: _focus, mouseCursor: SystemMouseCursors.resizeLeftRight,
+          onFocusChange: (focused) { if (focused) widget.onFocus?.call(); },
           onShowFocusHighlight: (value) => setState(() => _highlight = value),
           child: Listener(
             onPointerSignal: _wheel,
@@ -177,7 +192,7 @@ class _PrecisionReelState extends State<PrecisionReel> {
               behavior: HitTestBehavior.opaque,
               dragStartBehavior: DragStartBehavior.down,
               onHorizontalDragStart: (_) {
-                _focus.requestFocus();
+                _engage();
                 setState(() => _position = current.toDouble());
               },
               onHorizontalDragUpdate: (event) {
@@ -215,7 +230,7 @@ class _PrecisionReelState extends State<PrecisionReel> {
                       Align(alignment: sign < 0 ? Alignment.centerLeft : Alignment.centerRight,
                         child: Tooltip(message: '${sign < 0 ? 'Decrease' : 'Increase'} $label',
                           child: GestureDetector(behavior: HitTestBehavior.opaque,
-                            onTap: () { _focus.requestFocus(); _move(current + sign); },
+                            onTap: () { _engage(); _move(current + sign); },
                             child: SizedBox(width: (width - slot) / 2, height: double.infinity)))),
                   ]);
                 }),

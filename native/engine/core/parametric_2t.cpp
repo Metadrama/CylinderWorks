@@ -229,15 +229,16 @@ std::vector<std::array<P2, 3>> Triangulate(std::vector<P2> poly) {
 }
 
 struct Collector {
-    struct Entry { int joint; unsigned modes; const char* material; Mesh mesh; };
+    int part = -1;
+    struct Entry { int joint; unsigned modes; const char* material; int part; Mesh mesh; };
     // Deque keeps references stable while Build* holds several batch handles.
     std::deque<Entry> entries;
     Mesh& mesh(int joint, unsigned modes, const char* material) {
         for (auto& e : entries) {
-            if (e.joint == joint && e.modes == modes && std::strcmp(e.material, material) == 0)
-                return e.mesh;
+            if (e.part == part && e.joint == joint && e.modes == modes &&
+                std::strcmp(e.material, material) == 0) return e.mesh;
         }
-        entries.push_back({joint, modes, material, {}});
+        entries.push_back({joint, modes, material, part, {}});
         return entries.back().mesh;
     }
 };
@@ -355,6 +356,103 @@ void BuildPiston(Collector& c, const Geometry2T& g) {
         AddRing(body, AZ, 9.56, 13.0, std::min(s0, s1), std::max(s0, s1), {0, g.pinY, 0}, 40);
     }
     AddRing(steel, AZ, 5.4, 9.45, -pinHalf, pinHalf, {0, g.pinY, 0}, 48);
+}
+
+// A skirt with a cross-drilled pin bore. Sweep the two shells above and
+// below the circular opening, then join their edges along the bore itself.
+void AddSkirt(Mesh& m, double inner, double outer, double bottom, double top, double pin) {
+    constexpr double hole = 9.56;
+    for (double sign : {-1., 1.}) {
+        const auto at = [sign](double r, double x, double y) {
+            return P3{x, y, sign * std::sqrt(std::max(0., r*r - x*x))};
+        };
+        for (int i = 0; i < 32; ++i) {
+            const double a = i*pi/32, b = (i+1)*pi/32;
+            const double x0 = hole*std::cos(a), x1 = hole*std::cos(b);
+            for (double side : {-1., 1.}) {
+                const double y0 = pin + side*hole*std::sin(a), y1 = pin + side*hole*std::sin(b);
+                const double y = side > 0 ? top : bottom;
+                m.addFlatQuad(at(inner,x0,y0), at(outer,x0,y0), at(outer,x1,y1), at(inner,x1,y1),
+                              {-x0, pin-y0, 0});
+                for (double r : {inner, outer}) {
+                    const double n = r == inner ? -1. : 1.;
+                    const P3 n0 = at(r,x0,0)*n, n1 = at(r,x1,0)*n;
+                    m.addQuad(at(r,x0,y0), at(r,x1,y1), at(r,x1,y), at(r,x0,y), n0,n1,n1,n0);
+                }
+            }
+        }
+        for (double r : {inner, outer}) {
+            const double a = std::asin(hole/r);
+            const auto wall = [&](double start, double end) {
+                for (int i=0; i<24; ++i) {
+                    const double t0 = start+(end-start)*i/24, t1 = start+(end-start)*(i+1)/24;
+                    const double x0 = r*std::sin(t0), x1 = r*std::sin(t1);
+                    const double n = r == inner ? -1. : 1.;
+                    const P3 n0 = at(r,x0,0)*n, n1 = at(r,x1,0)*n;
+                    m.addQuad(at(r,x0,bottom),at(r,x1,bottom),at(r,x1,top),at(r,x0,top),n0,n1,n1,n0);
+                }
+            };
+            wall(-pi/2,-a);
+            wall(a,pi/2);
+        }
+    }
+}
+
+// Parallel filed ends for a feeler gauge. An extreme mismatch wider than
+// the ring's ID has no possible parallel cut; use missing arc length there.
+void AddSplitRing(Mesh& m, double radius, double y, double height, double angle, double gap) {
+    const double h = height*.5, inner = radius - TopEndLayout2T::ringDepth;
+    const std::vector<P2> profile = {{inner,y-h+.06},{inner+.06,y-h},{radius-.04,y-h},
+        {radius,y-h+.04},{radius,y+h-.04},{radius-.04,y+h},{inner+.06,y+h},{inner,y+h-.06}};
+    constexpr int segments = 192;
+    const auto theta = [&](double r, int i) {
+        const double cut = gap < 2*inner ? std::asin(gap/(2*r)) : gap/(2*radius);
+        return angle + cut + (2*pi-2*cut)*i/segments;
+    };
+    const auto at = [&](P2 p, int i) { return Cyl(p.r,p.s,theta(p.r,i)); };
+    for (size_t k = 0; k < profile.size(); ++k) {
+        const P2 a = profile[k], b = profile[(k+1)%profile.size()];
+        const auto n = [&](P2 p, int i) { return Cyl(b.s-a.s,a.r-b.r,theta(p.r,i)); };
+        for (int i=0; i<segments; ++i)
+            m.addQuad(at(a,i),at(b,i),at(b,i+1),at(a,i+1), n(a,i),n(b,i),n(b,i+1),n(a,i+1));
+    }
+    if (gap > 0) for (int i : {0, segments}) {
+        const double t = theta(radius,i);
+        const P3 normal = P3{std::sin(t),0,-std::cos(t)}*(i == 0 ? 1. : -1.);
+        for (const auto& tri : Triangulate(profile))
+            m.addFlatTri(at(tri[0],i),at(tri[1],i),at(tri[2],i),normal);
+    }
+}
+
+void BuildServicePiston(Collector& c, const Geometry2T& g, const TopEndSpec& spec,
+                        const TopEndLayout2T& d) {
+    c.part = PistonBody2;
+    Mesh& body = c.mesh(Piston2,kBoth,"piston");
+    const double r = d.pistonRadius, pocket = r-3.8, bottom = g.crownY-g.pistonHeight;
+    const double shoulder = g.pinY+9.65;
+    AddSkirt(body,pocket,r,bottom,shoulder,g.pinY);
+    // Revolve the crown and grooves, leaving the mating face to the skirt open.
+    std::vector<P2> profile = {{0,g.crownY-5},{pocket,g.crownY-5},{pocket,shoulder},{r,shoulder}};
+    for (int i = spec.ringCount-1; i >= 0; --i) {
+        c.part = TopRing2+i;
+        const double y = g.crownY-d.RingOffset(c.part), h = d.ringHeight*.5+.055;
+        const double root = r-d.ringDepth-.18;
+        profile.insert(profile.end(), {{r,y-h},{root,y-h},{root,y+h},{r,y+h}});
+        constexpr const char* coatings[] = {"iron","steel","crank","dark"};
+        AddSplitRing(c.mesh(Piston2,kBoth,coatings[spec.ringCoating]),g.bore*.5,y,
+                     d.ringHeight,d.GapAngle(c.part),d.gap);
+    }
+    profile.insert(profile.end(), {{r,g.crownY-.7},{r-.7,g.crownY},{0,g.crownY}});
+    AddLathe(body,profile,AY,0,2*pi,144);
+    for (int i=0; i<144; ++i) {
+        const double a = i*pi/72, b = (i+1)*pi/72;
+        body.addFlatQuad(Cyl(pocket,bottom,a),Cyl(r,bottom,a),Cyl(r,bottom,b),Cyl(pocket,bottom,b),{0,-1,0});
+    }
+    const double bossEnd = std::min(d.pinHalf,std::sqrt(r*r-13*13));
+    for (double s : {-1.,1.})
+        AddRing(body,AZ,9.56,13,std::min(s*10.1,s*bossEnd),std::max(s*10.1,s*bossEnd),{0,g.pinY,0});
+    c.part = WristPin2;
+    AddRing(c.mesh(Piston2,kBoth,"steel"),AZ,5.4,9.45,-d.pinHalf,d.pinHalf,{0,g.pinY,0},64);
 }
 
 struct Window { double phi, halfWidth, y0, y1; };
@@ -480,10 +578,11 @@ void AddOpenTubeZ(Mesh& m, double rIn, double rOut, double z0, double z1, bool r
 // Barrel outer casting: cylindrical wall above a crankcase-saddle lower edge,
 // open at the exhaust/transfer windows. Used for oversize full procedural shells.
 void AddSaddleBand(Mesh& m, double r, double yTop, double Rc, double portBottomY,
-                   const std::vector<Window>& windows, bool section) {
+                   const std::vector<Window>& windows, bool section, double base = 0) {
     const double th0 = section ? pi : 0.0, th1 = 2 * pi;
     const double capBottom = portBottomY - 4.0;
     const auto bottomAt = [&](double th) {
+        if (base > 0) return base;
         const double x = r * std::cos(th);
         return std::min(std::sqrt(std::max(0.0, Rc * Rc - x * x)), capBottom);
     };
@@ -603,7 +702,7 @@ void BuildHead(Collector& c, const Geometry2T& g) {
         const double f3 = rBore + 19.0, f4 = rBore + 17.0;
         bossR = 13.0 * ps;
         wellR = 6.05 * ps;
-        studX = rBore - 1.0;
+        studX = c.part == Head2 ? (rBore + 10.0) / std::sqrt(2.) : rBore - 1.0;
         studY0 = base + 7.0;
         studY1 = base + 26.0;
         return {
@@ -639,7 +738,7 @@ void BuildHead(Collector& c, const Geometry2T& g) {
 }
 
 // Barrel outer casting + cooling fins for oversize full procedural shells.
-void BuildBarrel(Collector& c, const Geometry2T& g) {
+void BuildBarrel(Collector& c, const Geometry2T& g, double base = 0) {
     if (!g.fullShell) return;
     const double rIn = g.linerOuterRadius, rOut = g.barrelOuterRadius;
     const double yTop = g.crownY, Rc = g.crankcaseRadius;
@@ -650,13 +749,19 @@ void BuildBarrel(Collector& c, const Geometry2T& g) {
     };
     Mesh& castClosed = c.mesh(kHousingJoint, kProceduralClosed, "casting");
     Mesh& castSection = c.mesh(kHousingJoint, kProceduralSection, "casting");
-    AddSaddleBand(castClosed, rOut, yTop, Rc, g.portBottomY, windows, false);
-    AddSaddleBand(castSection, rOut, yTop, Rc, g.portBottomY, windows, true);
+    AddSaddleBand(castClosed, rOut, yTop, Rc, g.portBottomY, windows, false, base);
+    AddSaddleBand(castSection, rOut, yTop, Rc, g.portBottomY, windows, true, base);
+    if (base > 0) {
+        AddAnnulus(castClosed,rIn,rOut,base,false,false);
+        AddAnnulus(castSection,rIn,rOut,base,false,true);
+        AddWindowReveals(castClosed,rIn,rOut,windows,false);
+        AddWindowReveals(castSection,rIn,rOut,windows,true);
+    }
     AddAnnulus(castClosed, rIn, rOut, yTop, true, false);
     AddAnnulus(castSection, rIn, rOut, yTop, true, true);
 
     Mesh& sec = c.mesh(kHousingJoint, kProceduralSection, "section");
-    const double yCut = std::sqrt(std::max(0.0, Rc * Rc - rOut * rOut));
+    const double yCut = base > 0 ? base : std::sqrt(std::max(0.0, Rc * Rc - rOut * rOut));
     if (yCut < g.portBottomY) {
         sec.addFlatQuad({rIn, yCut, 0}, {rOut, yCut, 0},
                         {rOut, g.portBottomY, 0}, {rIn, g.portBottomY, 0}, {0, 0, 1});
@@ -713,6 +818,11 @@ void BuildPlug(Collector& c, const Geometry2T& g) {
     AddLathe(hex, {{0, top + 1.5}, {9.6 * ps, top + 1.5},
                    {9.6 * ps, top + 8.5}, {0, top + 8.5}}, AY, 0, 2 * pi, 6, true);
     AppendMesh(steel, hex);
+    if (c.part == Plug2) {
+        AddRing(steel, AY, 0, 6*ps, top+8.5, top+9.5, {}, 32);
+        for (int i=0; i<5; ++i)
+            AddRing(ceramic, AY, 4.7*ps, 5.5*ps, top+12+i*3, top+13.5+i*3, {}, 32);
+    }
     AddRing(ceramic, AY, 0.0, 4.8 * ps, top + 9.5, top + 28.0, {0, 0, 0}, 32);
     AddRing(ceramic, AY, 0.0, 3.7 * ps, top + 28.0, top + 30.0, {0, 0, 0}, 32);
     AddRing(steel, AY, 0.0, 2.6 * ps, top + 30.0, top + 34.0, {0, 0, 0}, 24);
@@ -736,8 +846,8 @@ void AddSlab(Mesh& m, P3 c, double sx, double sy, double sz, bool frontFace = tr
 
 // Crankcase, intake tract, reed petal, transfer trunks and exhaust duct for
 // oversize full procedural shells (stock castings cannot enclose the bore).
-void BuildFullShell(Collector& c, const Geometry2T& g) {
-    if (!g.fullShell) return;
+void BuildFullShell(Collector& c, const Geometry2T& g, bool bench = false) {
+    if (!g.fullShell && !bench) return;
     const double Rc = g.crankcaseRadius, cavityR = Rc - 8.0;
     const double halfZ = std::clamp(g.barrelOuterRadius + 6.0, 37.0, 60.0);
     const double plate = 7.0;
@@ -773,27 +883,29 @@ void BuildFullShell(Collector& c, const Geometry2T& g) {
     const double reedScale = Rc / 56.0;
     const double tubeIn = 22.0 * reedScale, tubeOut = 27.0 * reedScale;
     const double x0 = -Rc - 58.0 * reedScale, x1 = -Rc + 8.0 * reedScale;
-    Mesh& portsClosed = c.mesh(kPortsJoint, kProceduralClosed, "casting");
-    Mesh& portsSection = c.mesh(kPortsJoint, kProceduralSection, "casting");
-    Mesh& portsSec = c.mesh(kPortsJoint, kProceduralSection, "section");
+    Mesh& intakeSec = c.mesh(kPortsJoint, kProceduralSection, "section");
     const std::vector<P2> tubeProf = {
         {tubeIn, x0}, {tubeOut, x0}, {tubeOut, x1}, {tubeIn, x1}
     };
-    AddLathe(portsClosed, tubeProf, AX, 0, 2 * pi, 40);
-    AddLathe(portsSection, tubeProf, AX, pi, 2 * pi, 20);
-    portsSec.addFlatQuad({x0, tubeIn, 0}, {x1, tubeIn, 0},
-                         {x1, tubeOut, 0}, {x0, tubeOut, 0}, {0, 0, 1});
-    portsSec.addFlatQuad({x0, -tubeOut, 0}, {x1, -tubeOut, 0},
-                         {x1, -tubeIn, 0}, {x0, -tubeIn, 0}, {0, 0, 1});
-    {
+    AddLathe(c.mesh(Ports2,kClosed,"casting"), tubeProf, AX, 0, 2 * pi, 40);
+    AddLathe(c.mesh(Ports2,kSection,"casting"), tubeProf, AX, pi, 2 * pi, 20);
+    intakeSec.addFlatQuad({x0, tubeIn, 0}, {x1, tubeIn, 0},
+                          {x1, tubeOut, 0}, {x0, tubeOut, 0}, {0, 0, 1});
+    intakeSec.addFlatQuad({x0, -tubeOut, 0}, {x1, -tubeOut, 0},
+                          {x1, -tubeIn, 0}, {x0, -tubeIn, 0}, {0, 0, 1});
+    if (!bench) {
         Mesh& reed = c.mesh(kReedJoint, kBoth, "steel");
         AddSlab(reed, {g.reedHingeX, 0.0, 0.0}, std::max(0.8, 1.6 * reedScale),
                 g.reedHeight, g.reedLength);
     }
 
-    // Exhaust duct: open at outlet and into the exhaust window.
+    // Exhaust and transfers lift with the barrel; the reed tract stays behind.
+    if (bench) c.part = kBinding2T[Ports2].control;
+    Mesh& portsClosed = c.mesh(kPortsJoint, kProceduralClosed, "casting");
+    Mesh& portsSection = c.mesh(kPortsJoint, kProceduralSection, "casting");
+    Mesh& portsSec = c.mesh(kPortsJoint, kProceduralSection, "section");
     const double ex0 = g.barrelOuterRadius - 2.0;
-    const double ex1 = g.barrelOuterRadius + 38.0;
+    const double ex1 = g.fullShell ? g.barrelOuterRadius + 38.0 : 106.0;
     const double exXm = (ex0 + ex1) * 0.5, exSx = ex1 - ex0;
     const double exYi0 = g.portBottomY, exYi1 = g.exhaustRoofY;
     const double exYo0 = exYi0 - 4.0, exYo1 = exYi1 + 4.0;
@@ -989,6 +1101,7 @@ std::vector<ProceduralBatch> ExportCollector(Collector& c, bool pipe = false, bo
         if (e.mesh.idx.empty()) continue;
         ProceduralBatch b;
         b.joint = e.joint;
+        b.part = e.part;
         b.modes = e.modes;
         b.material = e.material;
         b.pipe = pipe;
@@ -1017,6 +1130,77 @@ std::vector<ProceduralBatch> ExportCollector(Collector& c, bool pipe = false, bo
 }
 
 } // namespace
+
+TopEndLayout2T::TopEndLayout2T(const Geometry2T& g, const EngineAssemblySpec& spec) {
+    const auto s = spec.gaskets.Clamped();
+    const auto t = spec.topEnd.Clamped();
+    deck = g.crownY + s.BaseDeltaMm();
+    headBase = deck + s.headGasketMm;
+    base = std::min(g.crankcaseRadius+1.,g.portBottomY-s.BaseDeltaMm()-6.);
+    stud = (g.bore*.5+10.)/std::sqrt(2.);
+    pistonRadius = (g.bore-t.coldClearanceMm)*.5;
+    pinHalf = std::sqrt((pistonRadius-.4)*(pistonRadius-.4)-9.45*9.45);
+    ringHeight = t.ringProfile == 1 ? .8 : t.ringProfile == 2 ? 1.2 : 1.;
+    // In inspection mode the caller can supply the effective value directly
+    // (nominal == actual). It may be zero or exceed the filed-gap UI limit.
+    gap = spec.topEnd.EffectiveColdEndGapMm(g.bore);
+    if (!std::isfinite(gap)) gap = t.EffectiveColdEndGapMm(g.bore);
+}
+
+std::vector<ProceduralBatch> BuildWorkbench2T(const Geometry2T& g, const EngineAssemblySpec& spec) {
+    const auto s = spec.gaskets.Clamped();
+    const TopEndLayout2T d(g,spec);
+    Collector c;
+    BuildFullShell(c,g,true);
+    BuildServicePiston(c,g,spec.topEnd.Clamped(),d);
+    // Retain the configured roof and port coordinates (MakeGeometry2T already
+    // applied both gasket deltas). Only the casting datums change here.
+    Geometry2T casting = g;
+    casting.fullShell = true;
+    casting.crownY = d.deck;
+    c.part = Liner2;
+    BuildLiner(c,casting);
+    c.part = Barrel2;
+    BuildBarrel(c,casting,d.base+s.baseGasketMm);
+    casting.crownY = d.headBase;
+    c.part = Head2;
+    BuildHead(c,casting);
+    c.part = Plug2;
+    BuildPlug(c,casting);
+
+    const double bore = g.bore*.5, flange = g.barrelOuterRadius+4;
+    const double lip = std::max(flange,bore+16.);
+    constexpr const char* headStock[] = {"bronze","steel","dark"};
+    constexpr const char* baseStock[] = {"dark","brass","bronze"};
+    for (bool section : {false,true}) {
+        const unsigned mode = section ? kSection : kClosed;
+        const auto band = [&](int part,const char* material,double ri,double ro,double y,double h) {
+            if (h <= 0) return;
+            c.part = part;
+            Mesh& m = c.mesh(Housing2,mode,material);
+            AddLathe(m,{{ri,y},{ro,y},{ro,y+h},{ri,y+h}},AY,section ? pi : 0,2*pi,section ? 36 : 72);
+            if (section) for (double sign : {-1.,1.})
+                m.addFlatQuad({ri*sign,y,0},{ro*sign,y,0},{ro*sign,y+h,0},{ri*sign,y+h,0},{0,0,1});
+        };
+        band(-1,"casting",g.linerOuterRadius,flange,d.base-6,6);
+        band(BaseGasket2,baseStock[s.baseMaterial],g.linerOuterRadius,flange+.5,d.base,s.baseGasketMm);
+        band(Barrel2,"casting",g.barrelOuterRadius,flange,d.base+s.baseGasketMm,3);
+        band(Barrel2,"casting",g.barrelOuterRadius,lip,d.deck-3,3);
+        band(HeadGasket2,headStock[s.headMaterial],bore,lip+.4,d.deck,s.headGasketMm);
+        c.part = Fasteners2;
+        const double y = d.headBase+26.;
+        Mesh bolt;
+        AddLathe(bolt,{{0,y+1},{5.8,y+1},{5.8,y+5.5},{5.2,y+6},{0,y+6}},AY,0,2*pi,6,true);
+        for (double x : {-d.stud,d.stud}) for (double z : {-d.stud,d.stud}) {
+            if (section && z > 0) continue;
+            const P3 p{x,0,z};
+            AddRing(c.mesh(Housing2,mode,"steel"),AY,0,3,d.headBase-8,y+1,p,20);
+            AddRing(c.mesh(Housing2,mode,"bronze"),AY,3,6.3,y,y+1,p,24);
+            AppendMesh(c.mesh(Housing2,mode,"dark"),bolt,p);
+        }
+    }
+    return ExportCollector(c);
+}
 
 std::vector<ProceduralBatch> BuildInline2T(int cylinders, const Geometry2T& geometry) {
     Collector c;

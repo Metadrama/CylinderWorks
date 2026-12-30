@@ -69,6 +69,13 @@ struct StartTelemetry {
 struct HealthState {
     double wear = 0, fouling = 0, knockDamage = 0, overRevDamage = 0, heatDamage = 0;
     int knocks = 0;
+    // Older builds saved just wear. Seed both surfaces from it during migration.
+    double ringWear = wear, boreWear = wear, sealWear = 0, gasketDamage = 0;
+    int seizureCause = 0;
+    double ringNominalBoreMm = 0, coldEndGapMm = 0.28;
+
+    std::string ToJson() const;
+    static HealthState FromJson(const std::string& json);
 };
 
 // Compact per-cylinder state for rendering without copying full traces.
@@ -97,7 +104,21 @@ struct Cylinder2T {
     double peak = 0, lastPeak = 0;
     std::array<double, 145> trace{};
     StartTelemetry data{};
-    double headTempK = 293.15, pistonTempK = 293.15, wear = 0, fouling = 0;
+    double headTempK = 293.15, pistonTempK = 293.15, fouling = 0;
+    double ringNominalBoreMm = 0, coldEndGapMm = 0.28;
+    double ringWear = 0, boreWear = 0;
+    // Preserve the calibrated aggregate (including the old 25% residual
+    // after a ring job) without erasing either surface's service history.
+    double Wear() const { return ringWear + .25 * (boreWear - ringWear); }
+    TopEndSpec Fitted(TopEndSpec top) const {
+        top.ringNominalBoreMm = ringNominalBoreMm;
+        top.coldEndGapMm = coldEndGapMm;
+        return top;
+    }
+    double BoreGrowthMm() const { return .08 * boreWear; }
+    bool StandardFit(double bore) const {
+        return ringNominalBoreMm == bore && coldEndGapMm == TopEndSpec{}.coldEndGapMm;
+    }
     double knockDamage = 0, overRevDamage = 0, heatDamage = 0;
     double sealWear = 0, gasketDamage = 0;
     double livePtwClearanceMm = 0.055, liveRingGapMm = 0.28, pinchDragNm = 0;
@@ -143,6 +164,9 @@ public:
         return cyl_[std::clamp(slot, 0, kMaxCylinders - 1)].pipe;
     }
     HealthState HealthAt(int slot) const;
+    void RestoreHealthAt(int slot, const HealthState& health);
+    TopEndSpec FittedTopEnd(int slot) const;
+    double ColdRingGapMm(int slot) const;
     double TotalDisplacementCc() const {
         return engineId_ == 1 ? geom_.displacementCc * cylinderCount_ : 0;
     }
@@ -220,6 +244,11 @@ private:
     void EndLocalCycle2T(Cylinder2T& c, bool shaftBoundary);
     void UpdateHealth(double dt, double wallHeat);
     void UpdateHealth2T(Cylinder2T& c, double dt, double wallHeat);
+    void InitVolumes(Cylinder2T& c) const;
+    void RefreshFit(Cylinder2T& c) const;
+    double RingLeakArea(const Cylinder2T& c, double gapMm) const;
+    bool motoring_ = false; // only set on an isolated air-only diagnostic shaft
+    bool stockParts_ = true; // shared parts, independent of each slot's ring fit
     void CheckKnock(Cylinder2T& c);
     void CheckKnock();
     double Roll();

@@ -137,8 +137,13 @@ class _ThrottleState extends State<Throttle> with WidgetsBindingObserver {
       child: LayoutBuilder(builder: (context, constraints) {
         // The end stops are inset so both 0 and 100% are reachable with a
         // thumb. A drag outside the grip stays captured and clamps to a stop.
-        double travel(PointerEvent event) =>
-            ((event.localPosition.dx - 20) / (constraints.maxWidth - 40)).clamp(0.0, 1.0);
+        // Snap to half-percent steps so a centered hold is exactly 0.5 on the
+        // wire, not a floating-point neighbour of it.
+        double travel(PointerEvent event) {
+          final raw =
+              ((event.localPosition.dx - 20) / (constraints.maxWidth - 40)).clamp(0.0, 1.0);
+          return (raw * 200).round() / 200;
+        }
         return Listener(
           key: const Key('throttle-strip'),
           behavior: HitTestBehavior.opaque,

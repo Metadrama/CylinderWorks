@@ -511,6 +511,33 @@ int EngineRenderer::PickPart(float nx, float ny) const {
     return scene_.PickPart(nx, ny);
 }
 
+void EngineRenderer::BenchFocus(int target, bool animate) {
+    std::scoped_lock lock(mutex_);
+    scene_.BenchFocus(target, animate);
+}
+
+std::string EngineRenderer::BenchCommand(const std::string& json) {
+    std::scoped_lock lock(mutex_);
+    auto& core = scene_.Core();
+    const bool playing = AudioActiveLocked();
+    auto reply = core.BenchCommand(json);
+    physics_.Sync(core);
+    if (playing && !AudioActiveLocked()) SilenceAudioLocked();
+    return reply;
+}
+
+std::string EngineRenderer::WorkshopState() const {
+    std::scoped_lock lock(mutex_);
+    return scene_.Core().WorkshopState();
+}
+
+bool EngineRenderer::RestoreWorkshopState(const std::string& json) {
+    std::scoped_lock lock(mutex_);
+    if (running_ || !scene_.Core().RestoreWorkshopState(json)) return false;
+    scene_.RefreshFraming();
+    return true;
+}
+
 void EngineRenderer::SetAssemblyJson(const std::string& json) {
     std::scoped_lock lock(mutex_);
     scene_.Core().SetAssemblyJson(json);

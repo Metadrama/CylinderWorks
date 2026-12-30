@@ -1,22 +1,22 @@
 import 'package:flutter/material.dart';
 
-/// Shared matte finishes. Reserve warm ink for changes and faults.
+/// Amber identifies tools and active selections. Teal denotes running state.
 abstract final class InkTone {
-  static const bed = Color(0xff111214);
-  static const panel = Color(0xff1b1c1e);
-  static const key = Color(0xff252629);
-  static const edge = Color(0xff404144);
-  static const ink = Color(0xffeff0f2);
-  static const muted = Color(0xffb3b5ba);
-  static const accent = ink;
-  static const selected = Color(0xff38393b);
-  static const running = Color(0xffbbd6c8);
+  static const bed = Color(0xff0d1013);
+  static const panel = Color(0xff14181b);
+  static const key = Color(0xff20272c);
+  static const edge = Color(0xff374046);
+  static const ink = Color(0xfff4f1e9);
+  static const muted = Color(0xffbac2c5);
+  static const accent = Color(0xffffb653);
+  static const selected = Color(0xff3d3020);
+  static const running = Color(0xff70dec6);
   static const warning = Color(0xffffc374);
   static const stop = Color(0xffffa79e);
 }
 
 const digits = [FontFeature.tabularFigures()];
-const keyShape = RoundedRectangleBorder();
+const keyShape = RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(7)));
 const instrumentStyle = TextStyle(fontFamily: 'monospace', fontFeatures: digits, fontSize: 12);
 
 /// Keep touch targets independent of the available space for the label.

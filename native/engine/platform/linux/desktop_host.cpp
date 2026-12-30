@@ -21,6 +21,8 @@
 #include <thread>
 #include <vector>
 
+#include "engine/platform/linux/workshop_store.h"
+#include "engine/core/bench_state.h"
 #include "engine/core/diagnostics.h"
 #include "engine/core/engine_core.h"
 #include "engine/core/scene_renderer.h"
@@ -179,6 +181,9 @@ struct DesktopHost {
     OffscreenGl gl;
     SceneRenderer scene;
     engine::SimulationWorker physics;
+    WorkshopStore workshop;
+    guint workshopTimer{0};
+    guint pendingSave{0};
 
     GLuint fbo{0};
     GLuint colorTexture{0};
@@ -390,6 +395,10 @@ void RenderLoop(DesktopHost* host) {
     host->scene.Initialize();
     host->scene.SetViewSize(host->viewWidth, host->viewHeight);
     LoadCutaway(host);
+    if (host->scene.Core().EngineId() == 1) {
+        host->workshop.Restore(host->scene.Core());
+        host->scene.RefreshFraming();
+    }
     host->glReady = true;
     host->physics.Start(host->scene.Core(), host->sceneMutex);
     initLock.unlock();
@@ -415,11 +424,34 @@ void RenderLoop(DesktopHost* host) {
     eglMakeCurrent(host->gl.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 }
 
+bool SaveWorkshop(DesktopHost* host, const char* patch = nullptr) {
+    std::unique_lock<std::mutex> lock(host->sceneMutex);
+    if (!host->glReady || !host->scene.Core().Available(1)) return false;
+    auto state = host->scene.Core().WorkshopState();
+    lock.unlock();
+    return host->workshop.Save(state, patch);
+}
+
+// Batch adjacent config/tune changes. Wear is checkpointed separately and the
+// shutdown path always takes a final snapshot, even with a pending timer.
+void ScheduleSave(DesktopHost* host) {
+    if (host->pendingSave) return;
+    host->pendingSave = g_timeout_add(150, [](gpointer data) -> gboolean {
+        auto* host = static_cast<DesktopHost*>(data);
+        host->pendingSave = 0;
+        if (!SaveWorkshop(host)) Log("could not save workshop");
+        return G_SOURCE_REMOVE;
+    }, host);
+}
+
 // The offscreen render loop keeps ticking even when GTK hides the window.
 void CancelInput(GtkWidget*, gpointer data) {
     auto* host = static_cast<DesktopHost*>(data);
-    std::lock_guard<std::mutex> lock(host->sceneMutex);
-    host->scene.Core().CancelThrottle();
+    {
+        std::lock_guard<std::mutex> lock(host->sceneMutex);
+        host->scene.Core().CancelThrottle();
+    }
+    SaveWorkshop(host);
 }
 
 void WindowActivityChanged(GtkWindow* window, GParamSpec*, gpointer data) {
@@ -701,56 +733,32 @@ void InvalidArgument(FlMethodCall* call, const char* message) {
     fl_method_call_respond(call, response, nullptr);
 }
 
-constexpr gsize kMaxWorkshopBytes = 512 * 1024;
-
-FlValue* GetWorkshop() {
-    g_autofree gchar* path = g_build_filename(g_get_user_data_dir(), "cylinderworks", "workshop.json", nullptr);
-    g_autoptr(GFile) file = g_file_new_for_path(path);
-    g_autoptr(GFileInputStream) stream = g_file_read(file, nullptr, nullptr);
-    if (!stream) return fl_value_new_string("");
-    // Read one extra byte to reject oversized files without allocating their full size.
-    std::vector<char> data(kMaxWorkshopBytes + 1);
-    gsize size = 0;
-    if (!g_input_stream_read_all(G_INPUT_STREAM(stream), data.data(), data.size(), &size, nullptr, nullptr) ||
-        size > kMaxWorkshopBytes || !g_utf8_validate(data.data(), size, nullptr)) {
-        return fl_value_new_string("");
-    }
-    data[size] = '\0';
-    return fl_value_new_string(data.data());
-}
-
-bool SaveWorkshop(FlValue* args) {
-    if (!args || fl_value_get_type(args) != FL_VALUE_TYPE_MAP) return false;
-    auto* value = fl_value_lookup_string(args, "data");
-    if (!value || fl_value_get_type(value) != FL_VALUE_TYPE_STRING) return false;
-    const char* data = fl_value_get_string(value);
-    const size_t size = strnlen(data, kMaxWorkshopBytes + 1);
-    if (size > kMaxWorkshopBytes || !g_utf8_validate(data, size, nullptr)) return false;
-    g_autofree gchar* dir = g_build_filename(g_get_user_data_dir(), "cylinderworks", nullptr);
-    if (g_mkdir_with_parents(dir, 0700) != 0) return false;
-    g_autofree gchar* path = g_build_filename(dir, "workshop.json", nullptr);
-    return g_file_set_contents(path, data, size, nullptr);
+FlValue* Arg(FlValue* args, const char* key, FlValueType type) {
+    if (!args || fl_value_get_type(args) != FL_VALUE_TYPE_MAP) return nullptr;
+    auto* value = fl_value_lookup_string(args, key);
+    return value && fl_value_get_type(value) == type ? value : nullptr;
 }
 
 void ControlsHandler(FlMethodChannel* /*channel*/, FlMethodCall* call, gpointer user_data) {
     auto* host = static_cast<DesktopHost*>(user_data);
     const gchar* method = fl_method_call_get_name(call);
     FlValue* args = fl_method_call_get_args(call);
-    // Workshop I/O never needs to lock the scene or return telemetry.
-    if (g_strcmp0(method, "getWorkshop") == 0) {
-        Respond(call, GetWorkshop());
-        return;
-    }
     if (g_strcmp0(method, "saveWorkshop") == 0) {
-        Respond(call, fl_value_new_bool(SaveWorkshop(args)));
+        auto* patch = Arg(args, "data", FL_VALUE_TYPE_STRING);
+        Respond(call, fl_value_new_bool(patch && SaveWorkshop(host, fl_value_get_string(patch))));
         return;
     }
     std::lock_guard<std::mutex> lock(host->sceneMutex);
     auto& scene = host->scene;
     auto& core = scene.Core();
 
+    if (g_strcmp0(method, "getWorkshop") == 0) {
+        Respond(call, host->glReady ? host->workshop.Get() : fl_value_new_null());
+        return;
+    }
     if (g_strcmp0(method, "getControls") == 0) {
-        Respond(call, BuildControls(host));
+        if (!host->window) CanStartPull(host);  // Attach focus and unmap hooks before any pull.
+        Respond(call, host->glReady ? BuildControls(host) : fl_value_new_null());
         return;
     }
     // A command may start, suspend or replace the live engine. Account for
@@ -759,6 +767,39 @@ void ControlsHandler(FlMethodChannel* /*channel*/, FlMethodCall* call, gpointer 
         DesktopHost* host;
         ~SyncClock() { host->physics.Sync(host->scene.Core()); }
     } syncClock{host};
+    if (g_strcmp0(method, "benchFocus") == 0) {
+        auto* target = Arg(args, "target", FL_VALUE_TYPE_INT);
+        auto* animate = Arg(args, "animate", FL_VALUE_TYPE_BOOL);
+        if (!target || !animate || fl_value_get_int(target) < G_MININT || fl_value_get_int(target) > G_MAXINT) {
+            InvalidArgument(call, "Expected integer target and boolean animate");
+            return;
+        }
+        scene.BenchFocus(static_cast<int>(fl_value_get_int(target)), fl_value_get_bool(animate));
+        Respond(call, fl_value_new_null());
+        return;
+    }
+    if (g_strcmp0(method, "benchCommand") == 0) {
+        auto* json = Arg(args, "json", FL_VALUE_TYPE_STRING);
+        if (!json) {
+            InvalidArgument(call, "Expected JSON string");
+            return;
+        }
+        const std::string request = fl_value_get_string(json);
+        const auto reply = core.BenchCommand(request);
+        const auto op = bench::Op(request);
+        if ((op == "apply" || op == "service" || op == "finish") &&
+            reply.find("\"ok\":true") != std::string::npos) ScheduleSave(host);
+        Respond(call, fl_value_new_string(reply.c_str()));
+        return;
+    }
+    if (g_strcmp0(method, "setEngine") == 0 || g_strcmp0(method, "resetCold") == 0 ||
+        g_strcmp0(method, "setConfig") == 0 || g_strcmp0(method, "setTune") == 0 ||
+        g_strcmp0(method, "rebuild") == 0 || g_strcmp0(method, "setHealth") == 0 ||
+        g_strcmp0(method, "setCylinderHealth") == 0 || g_strcmp0(method, "setAssemblyJson") == 0 ||
+        g_strcmp0(method, "servicePart") == 0 || g_strcmp0(method, "setPaused") == 0 ||
+        (g_strcmp0(method, "setRpm") == 0 && ArgDouble(args, "rpm", 0) <= 0)) {
+        ScheduleSave(host);
+    }
     if (g_strcmp0(method, "setEngine") == 0) {
         scene.SetEngine(static_cast<int>(ArgDouble(args, "engineId", 0.0)));
         Respond(call, BuildControls(host));
@@ -1100,6 +1141,10 @@ int64_t cw_desktop_host_create(FlEngine* engine, const char* assets_dir) {
 
     host->running = true;
     host->renderThread = std::thread(RenderLoop, host);
+    host->workshopTimer = g_timeout_add_seconds(15, [](gpointer data) -> gboolean {
+        SaveWorkshop(static_cast<DesktopHost*>(data));
+        return G_SOURCE_CONTINUE;
+    }, host);
     g_host = host;
     Log("desktop host ready, texture id %lld", static_cast<long long>(textureId));
     return textureId;
@@ -1126,7 +1171,11 @@ void cw_desktop_host_destroy(void) {
         host->running = false;
     }
     host->renderThreadCv.notify_one();
+    if (host->pendingSave) g_source_remove(host->pendingSave);
+    if (host->workshopTimer) g_source_remove(host->workshopTimer);
     if (host->renderThread.joinable()) host->renderThread.join();
+    // Destroy released the GL assets only. No further wear can accrue now.
+    host->workshop.Save(host->scene.Core().WorkshopState());
     if (host->controlsChannel) {
         fl_method_channel_set_method_call_handler(host->controlsChannel, nullptr, nullptr, nullptr);
         g_object_unref(host->controlsChannel);

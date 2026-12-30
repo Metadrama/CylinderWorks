@@ -78,6 +78,10 @@ public:
     void SetClipZ(float z);
     void HandCrank(float deltaDegrees);
     int PickPart(float nx, float ny) const;
+    void BenchFocus(int target, bool animate);
+    std::string BenchCommand(const std::string& json);
+    std::string WorkshopState() const;
+    bool RestoreWorkshopState(const std::string& json);
     void SetAssemblyJson(const std::string& json);
     std::string GetAssemblyJson() const;
     void ServicePart(int action);

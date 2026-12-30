@@ -66,7 +66,7 @@ class MainActivity : FlutterActivity() {
 			}
 
 		gamepad = GamepadInput(this, flutterEngine.dartExecutor.binaryMessenger)
-		val workshop = WorkshopStore(getSharedPreferences("workshop", MODE_PRIVATE))
+		val workshop = WorkshopStore.from(this)
 		val controlsChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "engine/controls")
 		com.example.cylinderworks.engine.EngineControlRegistry.setPartPickListener { part ->
 			runOnUiThread {
@@ -83,6 +83,7 @@ class MainActivity : FlutterActivity() {
 					}
 					"saveWorkshop" -> {
 						val data = (call.arguments as? Map<*, *>)?.get("data") as? String
+						com.example.cylinderworks.engine.EngineControlRegistry.current()?.flush()
 						workshop.save(data) { result.success(it) }
 						return@setMethodCallHandler
 					}
@@ -320,6 +321,22 @@ class MainActivity : FlutterActivity() {
 							(call.argument<Number>("ny") ?: -1.0).toFloat()
 						)
 						result.success(part)
+					}
+					"benchCommand" -> {
+						val json = (call.arguments as? Map<*, *>)?.get("json") as? String
+						if (json == null) result.error("invalid_argument", "Expected JSON string", null)
+						else result.success(controller.benchCommand(json))
+					}
+					"benchFocus" -> {
+						val args = call.arguments as? Map<*, *>
+						val target = args?.get("target") as? Int
+						val animate = args?.get("animate") as? Boolean
+						if (target == null || animate == null) {
+							result.error("invalid_argument", "Expected integer target and boolean animate", null)
+						} else {
+							controller.benchFocus(target, animate)
+							result.success(null)
+						}
 					}
 					"setAssemblyJson" -> {
 						val json = call.argument<String>("json") ?: "{}"

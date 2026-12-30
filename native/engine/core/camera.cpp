@@ -62,8 +62,8 @@ void OrbitCamera::SetViewport(int width, int height) {
 }
 
 void OrbitCamera::SetProjectionOffset(float ndcX, float ndcY) {
-    ndcOffsetX_ = Clamp(ndcX, -0.65f, 0.65f);
-    ndcOffsetY_ = Clamp(ndcY, -0.65f, 0.65f);
+    ndcOffsetX_ = Clamp(ndcX, -1.f, 1.f);
+    ndcOffsetY_ = Clamp(ndcY, -1.f, 1.f);
 }
 
 void OrbitCamera::ScreenRay(float nx, float ny, Vec3& origin, Vec3& direction) const {
@@ -89,6 +89,50 @@ void OrbitCamera::Frame(Vec3 target, float width, float height, float yaw, float
     ClampDistance();
 }
 
+OrbitCamera::View OrbitCamera::FitBounds(Vec3 lo, Vec3 hi, float yaw, float pitch,
+                                         Vec2 usable) const {
+    const Vec3 center = (lo + hi) * .5f;
+    const Vec3 half = (hi - lo) * .5f;
+    pitch = Clamp(pitch, kPitchMin, kPitchMax);
+    const Vec3 back{std::cos(pitch)*std::sin(yaw), std::sin(pitch),
+                    std::cos(pitch)*std::cos(yaw)};
+    const Vec3 right{std::cos(yaw), 0, -std::sin(yaw)};
+    const Vec3 up = Cross(back, right);
+    const float aspect = static_cast<float>(viewportWidth_) / viewportHeight_;
+    const float slope = std::tan(Radians(kFov)*.5f) * .91f; // leave room at the edges
+    const float sx = slope * aspect * std::max(.01f, usable.x);
+    const float sy = slope * std::max(.01f, usable.y);
+    float distance = 0;
+    // Each corner has its own depth, particularly important for a long bank
+    // viewed obliquely. Fit all eight against both pairs of frustum planes.
+    for (float x : {-half.x, half.x}) for (float y : {-half.y, half.y})
+        for (float z : {-half.z, half.z}) {
+            const Vec3 p{x,y,z};
+            distance = std::max(distance, Dot(p, back) +
+                std::max(std::abs(Dot(p, right))/sx, std::abs(Dot(p, up))/sy));
+        }
+    return {center, Clamp(distance, kMinDistance, kMaxDistance), yaw, pitch};
+}
+
+void OrbitCamera::Interpolate(const View& from, const View& to, float progress) {
+    if (progress >= 1.f) {
+        target_ = to.target;
+        distance_ = to.distance;
+        yaw_ = to.yaw;
+        pitch_ = to.pitch;
+        return;
+    }
+    const float t = progress * progress * (3.f - 2.f * progress);
+    // Zoom at a constant relative rate. Do most of the translation while
+    // wide, so a pipe-to-ring move doesn't pan across the engine at macro.
+    distance_ = from.distance * std::pow(to.distance / from.distance, t);
+    const float delta = to.distance - from.distance;
+    const float pan = std::abs(delta) < 1e-4f ? t : (distance_ - from.distance) / delta;
+    target_ = from.target + (to.target - from.target) * pan;
+    yaw_ = from.yaw + std::remainder(to.yaw - from.yaw, Radians(360.f)) * t;
+    pitch_ = from.pitch + (to.pitch - from.pitch) * t;
+}
+
 Mat4 OrbitCamera::ViewMatrix() const {
     const Vec3 eye = EyePosition();
     const Vec3 up{0.0f, 1.0f, 0.0f};
@@ -97,7 +141,10 @@ Mat4 OrbitCamera::ViewMatrix() const {
 
 Mat4 OrbitCamera::ProjectionMatrix() const {
     const float aspect = static_cast<float>(viewportWidth_) / static_cast<float>(viewportHeight_);
-    Mat4 proj = Perspective(Radians(kFov), aspect, 0.05f, 128.0f);
+    // At ring scale a fixed 5 mm near plane can cut through the subject.
+    // Conversely, preserve depth precision for long-pipe overview shots.
+    const float nearPlane = std::max(distance_ - 64.f, std::min(.05f, distance_ * .08f));
+    Mat4 proj = Perspective(Radians(kFov), aspect, nearPlane, std::max(128.f, distance_ + 64.f));
     proj.data[8] -= ndcOffsetX_;
     proj.data[9] -= ndcOffsetY_;
     return proj;
@@ -121,7 +168,7 @@ void OrbitCamera::ClampAngles() {
 }
 
 void OrbitCamera::ClampDistance() {
-    distance_ = Clamp(distance_, minDistance_, maxDistance_);
+    distance_ = Clamp(distance_, kMinDistance, kMaxDistance);
 }
 
 }  // namespace engine

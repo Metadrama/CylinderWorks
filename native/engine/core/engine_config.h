@@ -287,7 +287,7 @@ inline Geometry2T MakeGeometry2T(const EngineConfig& config,
         g.clearanceM3 = g.clearanceCc * 1e-6;
         g.caseMinM3 = g.caseMinCc * 1e-6;
         // Trapped compression from exhaust closure (360 - exhaustTiming) to TDC.
-        const double close = (360.0 - cfg.exhaustTiming) * pi / 180.0;
+        const double close = (360.0 - g.exhaustTiming) * pi / 180.0;
         g.trappedCompression = g.Volume(close) / g.Volume(0);
         g.stock = false;
     }

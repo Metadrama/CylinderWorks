@@ -25,6 +25,85 @@ const Inspection views2T[] = {
 };
 constexpr int kViewCount = 5;
 constexpr int kViewCount2T = 6;
+constexpr float kFocusSeconds = .36f;
+
+// Geometry in mm; like PositionMechanism2T, use 100 mm per scene unit.
+float units(double mm) { return static_cast<float>(mm * .01); }
+
+GltfModel::Bounds BenchBounds(const EngineCore::Frame& f, int target) {
+    if (f.engine != 1) {
+        // The fixed four-stroke reference model has no staged components.
+        if (target == 0) return {{-.92f,-.98f,-1.22f}, {1.34f,3.15f,.82f}, -24,7};
+        const auto& v = views[target < kViewCount ? target : 1];
+        const Vec3 half{v.width*.5f, v.height*.5f, 0};
+        return {v.target-half, v.target+half, v.yaw, v.pitch};
+    }
+    const auto& g = f.geometry;
+    const int slot = std::clamp(f.focusCylinder, 0, f.cylinders - 1);
+    const float halfBank = (f.cylinders - 1) * .5f;
+    const float z = (slot - halfBank) * units(g.inlinePitchMm);
+    const auto top = [&](int part) {
+        auto poses = PositionMechanism2T(f.cylinders == 1 ? f.angle : f.localAngle[slot],
+                                         f.telemetry, false, 0, g);
+        OffsetMechanism2T(poses, z);
+        return GltfModel::WorkbenchBounds(g, f.benchSpec, f.benchStage, slot, part, poses.data());
+    };
+    if (target >= 10) return top(target);
+
+    const float rc = units(g.crankcaseRadius);
+    const float flange = g.fullShell ? units(g.barrelOuterRadius + 38.) : 1.06f;
+    const float bankYaw = f.cylinders > 1 && slot < f.cylinders - 1 ? -46.f : 0.f;
+    switch (target) {
+    case 1: { // chamber and squish band, or the separated top end
+        if (f.benchStage > 0) return top(-1);
+        const float r = units(g.linerOuterRadius);
+        return {{-r,units(g.crownY)-r,z-r}, {r,units(g.chamberRoofY)+r*.6f,z+r},
+                bankYaw ? bankYaw : -9.f, 4};
+    }
+    case 2: { // crankcase and main bearings
+        const float depth = g.fullShell ? units(std::clamp(g.barrelOuterRadius + 6., 37., 60.)) : .47f;
+        return {{-rc,-rc,z-depth}, {rc,rc,z+depth}, bankYaw ? bankYaw : -34.f, 13};
+    }
+    case 3: { // reed hinge, cage and lift stop
+        const float hinge = units(g.reedHingeX), height = units(g.reedHeight)*.75f;
+        const float depth = units(g.reedLength)*.6f;
+        return {{hinge-height*1.6f,-height,z-depth}, {hinge+units(g.reedLift)+.04f,height,z+depth},
+                bankYaw ? bankYaw : -36.f, 10};
+    }
+    case 4: { // transfer windows through to the exhaust flange
+        const float r = units(g.barrelOuterRadius + 15.);
+        // Ducts travel with the barrel; the expansion chamber stays behind.
+        const float lift = f.benchStage >= 2 ?
+            top(Barrel2).max.y - units(TopEndLayout2T(g,f.benchSpec).deck) : 0.f;
+        return {{-units(g.transferWidth),lift+units(g.portBottomY)-.1f,z-r},
+                {flange,lift+units(g.exhaustRoofY)+.1f,z+r}, bankYaw ? bankYaw : -13.f, -5};
+    }
+    }
+
+    // Whole engine includes the stand, shaft ends and any removed components.
+    // Treat the very long expansion chamber as a separate overview (target 5).
+    const auto head = top(-1);
+    const float span = halfBank * units(g.inlinePitchMm);
+    const float intake = g.fullShell ? rc * (114.f/56.f) : 1.2f;
+    Vec3 lo{std::min(-intake,head.min.x), std::min(units(BenchFloorYMm2T(g)),head.min.y),
+            std::min(-span-.8f,head.min.z)};
+    Vec3 hi{std::max(flange,head.max.x), std::max(units(g.chamberRoofY+65.),head.max.y),
+            std::max(span+.8f,head.max.z)};
+    if (target == 0) return {lo, hi, -26.f - 17.f*halfBank, 9.f + 2.f*halfBank};
+
+    // Inline outlets fan about each exhaust flange, as in DrawInline.
+    const float length = units(g.pipeTotalMm);
+    const float y = units(g.fullShell ? (g.portBottomY + g.exhaustRoofY)*.5
+                                     : (reed::portBottomY + reed::exhaustRoofY)*.5);
+    const float radius = units(g.pipeBellyDiameterMm*.5 + 6.);
+    const float spread = span + length*std::sin(Radians(4.5f*halfBank)) + radius;
+    lo.y = std::min(lo.y, y-radius);
+    lo.z = std::min(lo.z, -spread);
+    hi.x = std::max(hi.x, flange+length);
+    hi.y = std::max(hi.y, y+radius);
+    hi.z = std::max(hi.z, spread);
+    return {lo, hi, -12.f, f.cylinders > 1 ? 22.f : 10.f};
+}
 } // namespace
 
 void SceneRenderer::Initialize() {
@@ -47,7 +126,8 @@ void SceneRenderer::SetViewSize(int width, int height) {
     viewHeight_ = std::max(height,1);
     const float budget = AdaptiveResolution::BudgetScale(viewWidth_,viewHeight_);
     SetResolutionScale(scaleLocked_ ? renderScale_ : budget - quality_*AdaptiveResolution::kScaleStep);
-    FrameModel();
+    if (benchTarget_ >= 0) FitBenchTarget();
+    else FrameModel();
 }
 
 void SceneRenderer::SetResolutionScaleLocked(bool locked) {
@@ -63,6 +143,11 @@ void SceneRenderer::SetResolutionScale(float scale) {
 }
 
 void SceneRenderer::PrepareFrame(float deltaSeconds, int thermal, float headroom, bool limited) {
+    // Camera time is display time, independent of RPM, pause and resolution lock.
+    if (progress_ < 1.f && deltaSeconds > 0) {
+        progress_ = std::min(1.f, progress_ + deltaSeconds / kFocusSeconds);
+        camera_.Interpolate(from_, to_, progress_);
+    }
     // Android headroom is a fraction of the severe threshold, not free capacity.
     // Never feed device pressure back into simulated heat, timing or combustion.
     if (scaleLocked_) return;
@@ -92,41 +177,92 @@ void SceneRenderer::PrepareFrame(float deltaSeconds, int thermal, float headroom
     SetResolutionScale(std::min(ceiling, AR::GovernScale(renderScale_,frameMs_)));
 }
 
+void SceneRenderer::FitBenchTarget() {
+    // Snapshot only on selection or layout changes, never follow a running
+    // piston or move on each preview edit. No GL-thread batches are touched.
+    const auto f = engineCore_.Capture();
+    const auto b = BenchBounds(f, benchTarget_);
+    to_ = camera_.FitBounds(b.min + f.offset, b.max + f.offset,
+                            Radians(b.yaw), Radians(b.pitch), usable_);
+    // Updating the destination as a panel slides must not restart the clock.
+    camera_.Interpolate(from_, to_, progress_);
+}
+
+void SceneRenderer::BenchFocus(int target, bool animate) {
+    if (target == -2) {
+        if (!beforeBench_) return;
+        benchTarget_ = -1;
+        preset_ = beforePreset_;
+        from_ = camera_.CurrentView();
+        to_ = *beforeBench_;
+        beforeBench_.reset();
+        progress_ = animate ? 0.f : 1.f;
+        camera_.Interpolate(from_, to_, progress_);
+        return;
+    }
+    if (target < -1 || (target > 5 && target < Head2) || target > BaseGasket2) return;
+    // Entering with auto disabled still needs an exit bookmark, but cancelling
+    // a restore after leaving Build must not start another session.
+    if (!beforeBench_ && (target >= 0 || engineCore_.Capture().benchStage >= 0)) {
+        beforeBench_ = camera_.CurrentView();
+        beforePreset_ = preset_;
+    }
+    CancelFocus();
+    if (target == -1) return;
+    benchTarget_ = target;
+    animateFocus_ = animate;
+    from_ = camera_.CurrentView();
+    progress_ = animate ? 0.f : 1.f;
+    FitBenchTarget();
+}
+
+void SceneRenderer::CancelFocus() {
+    // Keep the bookmark for exit, but relinquish both movement and resize fit.
+    preset_ = benchTarget_ = -1;
+    progress_ = 1.f;
+}
 void SceneRenderer::Orbit(float dx, float dy) {
-    preset_ = -1;
+    CancelFocus();
     camera_.Orbit(dx,dy);
 }
 void SceneRenderer::Pan(float dx, float dy) {
-    preset_ = -1;
+    CancelFocus();
     camera_.Pan(dx,dy);
 }
 void SceneRenderer::Zoom(float delta) {
-    preset_ = -1;
+    CancelFocus();
     camera_.Zoom(delta);
 }
 bool SceneRenderer::SetEngine(int engineId) {
+    if (beforeBench_ && engineId == engineCore_.EngineId()) return true;
     if (!engineCore_.SetEngine(engineId)) return false;
-    preset_ = 0;
-    FrameModel();
+    beforeBench_.reset();
+    SetCameraPreset(0);
     return true;
 }
 void SceneRenderer::SetCameraPreset(int preset) {
     const int count = engineCore_.EngineId() == 1 ? kViewCount2T : kViewCount;
     if (preset < 0 || preset >= count) return;
+    CancelFocus();
     preset_ = preset;
     FrameModel();
 }
 void SceneRenderer::SetFocusCylinder(int slot) {
+    const int before = engineCore_.FocusCylinder();
     engineCore_.SetFocusCylinder(slot);
-    if (preset_ >= 0) FrameModel();
+    if (benchTarget_ >= 0 && before != engineCore_.FocusCylinder())
+        BenchFocus(benchTarget_, animateFocus_);
+    else if (preset_ >= 0) FrameModel();
 }
 void SceneRenderer::SetViewportInsets(float left, float top, float right, float bottom) {
     // Shift NDC projection origin into the unobstructed safe rectangle.
-    const float l = std::clamp(left, 0.f, 0.6f);
-    const float t = std::clamp(top, 0.f, 0.6f);
-    const float r = std::clamp(right, 0.f, 0.6f);
-    const float b = std::clamp(bottom, 0.f, 0.6f);
+    const auto inset = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.f, 1.f) : 0.f; };
+    const float l = inset(left), t = inset(top), r = inset(right), b = inset(bottom);
     camera_.SetProjectionOffset(l - r, b - t);
+    const Vec2 usable{std::max(.01f, 1.f-l-r), std::max(.01f, 1.f-t-b)};
+    if (usable.x == usable_.x && usable.y == usable_.y) return;
+    usable_ = usable;
+    if (benchTarget_ >= 0) FitBenchTarget();
 }
 int SceneRenderer::PickPart(float nx, float ny) const {
     if (!std::isfinite(nx) || !std::isfinite(ny)) return -1;
@@ -135,7 +271,7 @@ int SceneRenderer::PickPart(float nx, float ny) const {
     return engineCore_.PickPart(origin, dir);
 }
 void SceneRenderer::FrameModel() {
-    if (preset_ < 0) return;
+    if (preset_ < 0 || progress_ < 1.f) return;
     const bool twoStroke = engineCore_.EngineId() == 1;
     const Inspection* viewsFor = twoStroke ? views2T : views;
     const auto& v = viewsFor[preset_];
@@ -282,7 +418,7 @@ SceneRenderer::PartAnchors SceneRenderer::ProjectPartAnchors() const {
     return out;
 }
 void SceneRenderer::MoveAssemblyByScreenDelta(float dx, float dy) {
-    preset_ = -1;
+    CancelFocus();
     const float s = std::sin(camera_.Yaw()), c = std::cos(camera_.Yaw());
     const float stride = .004f * camera_.Distance();
     engineCore_.SetPlaneOffset(engineCore_.PlaneOffsetX()+(dx*c-dy*s)*stride,

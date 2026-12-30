@@ -799,6 +799,189 @@ EngineConfig stockCylinders(int n) {
     return c;
 }
 
+void checkBenchCamera(SceneRenderer& scene, const char* dir) {
+    assert(scene.SetEngine(1));
+    auto& core = scene.Core();
+    auto& camera = scene.Camera();
+    const auto original = core.Config();
+    core.SetConfig({});
+    core.ResetCold();
+    core.SetPlaneOffset(.36f, -.47f);
+    scene.SetResolutionScaleLocked(true);
+    scene.SetViewSize(w,h);
+    scene.SetCameraPreset(2);
+    const auto command = [&](const char* json) {
+        const auto result = core.BenchCommand(json);
+        if (result.find(R"("ok":true)") == std::string::npos) {
+            std::fprintf(stderr, "Bench request %s failed: %s\n",json,result.c_str());
+            assert(false);
+        }
+    };
+    const auto sameView = [&](const OrbitCamera::View& v) {
+        return near(camera.Target(),v.target) && std::abs(camera.Distance()-v.distance)<1e-5f &&
+               std::abs(camera.Pitch()-v.pitch)<1e-5f && std::abs(camera.Yaw()-v.yaw)<1e-5f;
+    };
+    // In addition to x/y, check both clip planes; a centred macro subject
+    // could otherwise be invisible. Coordinates are relative to the full view.
+    const auto project = [&](Vec3 p) {
+        const Mat4 vp = scene.Capture().vp;
+        const auto c = point3(vp,p.x,p.y,p.z);
+        const float d = vp.data[3]*p.x + vp.data[7]*p.y + vp.data[11]*p.z + vp.data[15];
+        assert(d > 0 && std::abs(c.z) < d);
+        return Vec2{.5f+.5f*c.x/d,.5f-.5f*c.y/d};
+    };
+    const auto saved = camera.CurrentView();
+    command(R"({"op":"enter"})");
+    scene.BenchFocus(0,true);
+    assert(sameView(saved));
+    scene.PrepareFrame(.1f);
+    assert(!sameView(saved) && core.State()==RunState::Stopped);
+    const auto halfway = camera.CurrentView();
+    scene.SetViewportInsets(.02f,.08f,.04f,.68f);
+    scene.PrepareFrame(.3f);
+    assert(!sameView(halfway));
+    const auto portrait = camera.CurrentView();
+    const auto center = project(portrait.target);
+    assert(std::abs(center.x-.49f)<1e-4f && std::abs(center.y-.20f)<1e-4f);
+    const auto offset = scene.Capture().engine.offset;
+    assert(project(offset+Vec3{0,2.25f,0}).y > .08f);
+    assert(project(offset+Vec3{0,-1.02f,0}).y < .32f);
+    scene.SetViewportInsets(0,0,0,0);
+    assert(camera.Distance() < portrait.distance);
+    scene.BenchFocus(-2,true);
+    scene.PrepareFrame(.4f);
+    assert(sameView(saved) && scene.CameraPreset()==2);
+
+    scene.BenchFocus(-1,false); // enter without auto
+    scene.Orbit(40,0);
+    scene.BenchFocus(-2,false);
+    assert(sameView(saved) && scene.CameraPreset()==2);
+    scene.Orbit(100,-12);
+    scene.Pan(20,10);
+    const auto manual = camera.CurrentView();
+    for (int action=0; action<4; ++action) {
+        scene.BenchFocus(0,false);
+        scene.BenchFocus(1,true);
+        scene.PrepareFrame(.12f);
+        if (action==0) scene.Orbit(-20,10);
+        if (action==1) scene.Pan(8,-9);
+        if (action==2) scene.Zoom(.25f);
+        if (action==3) scene.BenchFocus(-1,false);
+        const auto interrupted = camera.CurrentView();
+        scene.SetViewportInsets(0,.05f,.35f,.1f);
+        scene.SetViewSize(650,390);
+        scene.RefreshFraming();
+        scene.PrepareFrame(.5f);
+        assert(sameView(interrupted));
+        scene.SetViewSize(w,h);
+        scene.SetViewportInsets(0,0,0,0);
+        scene.BenchFocus(-2,false);
+        assert(sameView(manual) && scene.CameraPreset()==-1);
+    }
+
+    for (EngineConfig config : {EngineConfig{}, EngineConfig{90,90,160,6,112,140,7,5}}) {
+        config.pipeLength = config.cylinders > 1 ? 1800 : 0;
+        core.SetConfig(config);
+        core.ResetCold();
+        scene.SetFocusCylinder(0);
+        scene.SetViewSize(380,820);
+        scene.SetViewportInsets(.03f,.06f,.03f,.47f);
+        const auto& g = core.Geometry();
+        for (int target=0;target<=5;++target) {
+            scene.BenchFocus(target,false);
+            const auto snapped = camera.CurrentView();
+            scene.PrepareFrame(.5f);
+            assert(sameView(snapped));
+            const auto c = project(snapped.target);
+            assert(std::abs(c.x-.5f)<1e-4f && std::abs(c.y-.295f)<1e-4f);
+        }
+        const auto inPipe = [&](float l, float t, float r, float b) {
+            const float start = g.fullShell ? float(g.barrelOuterRadius+38.)*.01f : 1.06f;
+            const float len = float(g.pipeTotalMm)*.01f;
+            const float y = float(g.portBottomY+g.exhaustRoofY)*.005f;
+            for (int i=0;i<config.cylinders;++i) {
+                const float k = i - (config.cylinders-1)*.5f;
+                const float z = k*float(g.inlinePitchMm)*.01f;
+                const float fan = Radians(k*4.5f);
+                for (float d : {0.f,len}) {
+                    const auto xy = project(offset+Vec3{start+d*std::cos(fan),y,z+d*std::sin(fan)});
+                    assert(xy.x>l && xy.x<1-r && xy.y>t && xy.y<1-b);
+                }
+            }
+        };
+        inPipe(.03f,.06f,.03f,.47f);
+        const auto narrow = camera.Distance();
+        scene.SetViewSize(700,360);
+        scene.SetViewportInsets(.06f,.03f,.41f,.06f);
+        inPipe(.06f,.03f,.41f,.06f);
+        assert(camera.Distance()<narrow);
+        scene.SetViewSize(w,h);
+        scene.SetViewportInsets(.02f,.04f,.34f,.11f);
+        scene.BenchFocus(16,false);
+        const auto piston = camera.CurrentView();
+        command(R"({"op":"practice"})");
+        scene.RefreshFraming();
+        scene.PrepareFrame(.5f);
+        assert(sameView(piston)); // no telemetry/field tracking
+        scene.BenchFocus(16,false);
+        assert(core.Capture().geometry.bore==54.50 && std::abs(camera.Target().z-offset.z)<1e-4);
+        command(R"({"op":"cancel"})");
+        scene.BenchFocus(16,false);
+        assert(sameView(piston));
+        scene.SetFocusCylinder(config.cylinders-1);
+        assert(std::abs(camera.Target().z-piston.target.z-(config.cylinders-1)*g.inlinePitchMm*.01)<1e-4);
+        // A rebore keeps the old rings: the slots still carry the previous
+        // engine's fitted bore, so the custom build's mismatch would widen the
+        // effective gap by pi * (90 - 54) mm. Fit a matched set first so the
+        // macro gap framing below exercises a realistic end gap.
+        core.SetAssemblyJson("{\"ringNominalBoreMm\":" + std::to_string(config.bore) + "}");
+        command(R"({"op":"beginRepair"})");
+        scene.BenchFocus(4,false);
+        const auto ports = camera.Target();
+        command(R"({"op":"stage","stage":1})");
+        command(R"({"op":"stage","stage":2})");
+        scene.BenchFocus(4,false);
+        assert(std::abs(camera.Target().y-ports.y-(g.crownY-43.+16.)*.01)<1e-4);
+        command(R"({"op":"stage","stage":3})");
+        const auto f = core.Capture();
+        assert(f.benchStage==3);
+        auto poses = PositionMechanism2T(f.cylinders==1 ? f.angle : f.localAngle[f.focusCylinder],
+                                         f.telemetry,false,0,f.geometry);
+        OffsetMechanism2T(poses,(f.focusCylinder-(f.cylinders-1)*.5f)*float(g.inlinePitchMm*.01));
+        for (int part=10;part<=20;++part) {
+            scene.BenchFocus(part,false);
+            const auto box = GltfModel::WorkbenchBounds(f.geometry,f.benchSpec,f.benchStage,
+                                                        f.focusCylinder,part,poses.data());
+            for (float x : {box.min.x,box.max.x}) for (float y : {box.min.y,box.max.y})
+                for (float z : {box.min.z,box.max.z}) {
+                    const auto p = project(offset+Vec3{x,y,z});
+                    assert(p.x>.02f && p.x<.66f && p.y>.04f && p.y<.89f);
+                }
+            if (part==18) {
+                assert(camera.Distance()<.7f);
+                capture(scene,dir,"bench_gap_"+std::to_string(f.cylinders));
+                bool picked = false;
+                for (float x : {.34f,.29f,.39f,.24f,.44f}) for (float y : {.465f,.425f,.505f})
+                    picked |= scene.PickPart(x,y)==100*(f.focusCylinder+1)+part;
+                assert(picked);
+                scene.Zoom(5.f);
+                assert(camera.Distance()<.05f); // inside the old near plane
+                project(camera.Target());
+            }
+        }
+        command(R"({"op":"cancel"})");
+        scene.BenchFocus(-2,false);
+        assert(sameView(manual));
+    }
+    command(R"({"op":"exit"})");
+    scene.SetViewportInsets(0,0,0,0);
+    scene.SetResolutionScaleLocked(false);
+    core.SetConfig(original);
+    core.SetPlaneOffset(0,0);
+    core.ResetCold();
+    scene.ResetCamera();
+}
+
 void checkMultiCylinder(SceneRenderer& scene, const char* dir) {
     auto& core = scene.Core();
     assert(scene.SetEngine(1));
@@ -1392,6 +1575,7 @@ int main(int argc,char** argv) {
             runTwoStroke(scene,dir);
             checkCustomGeometry(scene,dir);
             checkMultiCylinder(scene,dir);
+            checkBenchCamera(scene,dir);
         } else {
             assert(scene.SetEngine(1));
             assert(!core.Config().IsStock());

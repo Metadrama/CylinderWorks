@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
@@ -36,6 +37,7 @@ class EngineRendererView extends StatefulWidget {
 class _EngineRendererViewState extends State<EngineRendererView> {
   int? _textureId;
   bool _error = false;
+  int _lastW = -1, _lastH = -1;
 
   // Desktop gesture state.
   double _lastScale = 1.0;
@@ -76,7 +78,9 @@ class _EngineRendererViewState extends State<EngineRendererView> {
     final dpr = View.of(context).devicePixelRatio;
     final w = (size.width * dpr).round();
     final h = (size.height * dpr).round();
-    if (w <= 0 || h <= 0) return;
+    if (w <= 0 || h <= 0 || (w == _lastW && h == _lastH)) return;
+    _lastW = w;
+    _lastH = h;
     _kControlsChannel.invokeMethod('setViewSize', {'width': w, 'height': h}).catchError((_) {});
   }
 
@@ -218,8 +222,8 @@ class _EngineRendererViewState extends State<EngineRendererView> {
             onScaleUpdate: (details) {
               if (details.pointerCount >= 2) {
                 final scale = details.scale / _lastScale;
-                if (scale != 1.0 && scale.isFinite) {
-                  _send('zoom', {'delta': -scale});
+                if (scale > 0 && scale != 1.0 && scale.isFinite) {
+                  _send('zoom', {'delta': math.log(scale)});
                 }
                 final focalDelta = details.localFocalPoint - _lastFocal;
                 if (focalDelta != Offset.zero) {

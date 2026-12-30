@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <optional>
 
 #include "engine/core/adaptive_resolution.h"
 #include "engine/core/camera.h"
@@ -42,6 +43,8 @@ public:
     void FrameModel();
     bool SetEngine(int engineId);
     void SetCameraPreset(int preset);
+    // -2 restore pre-Build view, -1 release auto, 0..5 regions, 10..20 parts.
+    void BenchFocus(int target, bool animate);
     void SetFocusCylinder(int slot);
     void SetViewportInsets(float left, float top, float right, float bottom);
     int PickPart(float nx, float ny) const;
@@ -60,8 +63,16 @@ public:
     PartAnchors ProjectPartAnchors() const;
 
 private:
+    void CancelFocus();
+    void FitBenchTarget();
     EngineCore engineCore_{};
     OrbitCamera camera_{};
+    Vec2 usable_{1.f, 1.f};
+    std::optional<OrbitCamera::View> beforeBench_;
+    int beforePreset_ = -1, benchTarget_ = -1;
+    OrbitCamera::View from_{}, to_{};
+    float progress_ = 1.f;
+    bool animateFocus_ = false;
     GridPlane floor_{};
     int preset_ = 0;
     int viewWidth_ = 1, viewHeight_ = 1;

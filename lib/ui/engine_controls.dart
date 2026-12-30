@@ -4,6 +4,9 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'bench_channel.dart';
+import 'bench_specs.dart';
+import 'parts_editor.dart';
 import 'console_companion.dart';
 import 'cycle_timeline.dart';
 import 'dyno.dart';
@@ -32,6 +35,13 @@ const _faults = [
   'Worn rings',
 ];
 final _speeds = {1.0: '1×', .25: '¼×', .1: '⅒×', .025: '1/40×'};
+
+enum _BuildPage {
+  home('Build'), parts('Parts'), geometry('Geometry'), tuner('Tune'),
+  fluids('Fuel & oil'), builds('Saved builds');
+  const _BuildPage(this.title);
+  final String title;
+}
 
 enum _Page { run, lab, build }
 const _pageLabels = ['Run', 'Lab', 'Build'];
@@ -66,7 +76,16 @@ class EngineControlsPanel extends StatefulWidget {
     this.onPartPicked,
     this.selectedPart,
     this.partLabels,
+    this.spatial = false,
+    this.onPageChanged,
+    this.onBenchFocus,
+    this.onBenchBack,
+    this.onRepair,
   });
+
+  final bool spatial;
+  final ValueChanged<int>? onPageChanged, onBenchFocus;
+  final VoidCallback? onBenchBack, onRepair;
 
   final ValueChanged<EngineControlsState>? onStateChanged;
   final ValueChanged<ConsoleSnapshot?>? onSnapshot;
@@ -94,6 +113,60 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
 
   double get clipZ => _clipZ;
   void openPage(int index) => _select(_Page.values[index.clamp(0, _Page.values.length - 1)]);
+  void inspectPart(int part, int cylinder) {
+    final selected = BenchPart.fromPick(part);
+    if (!widget.spatial || selected == null || _applying || _shopBusy) return;
+    if (_connected && !_state.isTwoStroke) return;
+    final slot = cylinder.clamp(0, _config.cylinders - 1);
+    if (_configDirty && slot != _benchCylinder) {
+      _storageWarning('Apply or reset the draft before changing cylinder.');
+      return;
+    }
+    final changed = slot != _benchCylinder;
+    _pickBenchCylinder(slot);
+    final entering = !_inBuild;
+    if (entering) _select(_Page.build, picked: true);
+    if (!entering && changed) _readSpec();
+    _showBuildPage(_BuildPage.parts, part: selected);
+  }
+
+  void _pickBenchCylinder(int slot) {
+    final changed = slot != _benchCylinder;
+    _benchCylinder = slot;
+    if (slot < _state.cylinders && (changed || slot != _state.focusCylinder)) {
+      _focusAll = false;
+      _send('setFocusCylinder', {'slot': slot});
+    }
+  }
+
+  bool backInBuild() {
+    if (!_inBuild || _buildPage == _BuildPage.home) return false;
+    _showBuildPage(_part != null ? _BuildPage.parts : _BuildPage.home);
+    return true;
+  }
+
+  void _showBuildPage(_BuildPage page, {BenchPart? part}) {
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    setState(() {
+      _buildPage = page;
+      _part = part;
+    });
+    widget.onBenchFocus?.call(part?.target ?? 0);
+  }
+
+  /// The shell owns enter/exit. Repost the retained visual draft only once
+  /// the native bench is open again; values are never applied on navigation.
+  void resumeBuildPreview() {
+    if (_inBuild && _spec != null && !_applying) _previewBuild();
+  }
+
+  void refreshBench() {
+    if (!widget.spatial) return;
+    _invalidateShop();
+    _send('getControls');
+    if (!_configDirty && !_applying) _readSpec();
+  }
+
   void openViewSheet() => _openViewSheet();
   void openSettingsDialog() => _openSettingsDialog();
   void toggleStartStop() {
@@ -130,11 +203,27 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
   EngineTuneValues _tune = const EngineTuneValues();
   EngineTuneValues _appliedTune = const EngineTuneValues();
   DynoState _dyno = const DynoState();
-  bool get _configDirty => !_config.sameAs(_state.configValues) || !_tune.sameAs(_appliedTune);
+  _BuildPage _buildPage = _BuildPage.home;
+  BenchPart? _part;
+  BenchSpec? _spec, _fittedSpec;
+  int _benchCylinder = 0;
+  int get benchCylinder => _benchCylinder;
+  bool get hasDraft => _configDirty;
+  bool get _inBuild => widget.spatial && _page == _Page.build && _state.isTwoStroke;
+  bool _applying = false, _awaitingControls = false, _shopBusy = false;
+  int _specRequest = 0, _previewRequest = 0, _shopRequest = 0;
+  String? _benchError, _shopError;
+  Map<String, dynamic> _previewData = const {};
+  Map<String, dynamic>? _results;
+  Iterable<SpecField> get _specChanges => _spec == null || _fittedSpec == null
+      ? const [] : _spec!.changes(_fittedSpec!);
+  bool get _configDirty => !_config.sameAs(_state.configValues) ||
+      !_tune.sameAs(_appliedTune) || _specChanges.isNotEmpty;
   String _library = '', _savedRun = '';
   String? _pullConditions;
   double _pullLoad = 2;
-  bool _loadingWorkshop = false;
+  bool _loadingWorkshop = false, _libraryReady = false;
+  String? _libraryError;
   int _draftRevision = 0;
   double? _dragIdle, _dragAngle, _dragScrew;
   final _scroll = ScrollController(keepScrollOffset: false);
@@ -257,8 +346,9 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
         return;
       }
       final next = EngineControlsState.fromMap(result);
-      if (!_loadingWorkshop && result.containsKey('pullStatus')) _readWorkshop();
-      final adopt = !_configDirty || (draft == _draftRevision &&
+      if (!_loadingWorkshop && (widget.spatial || result.containsKey('pullStatus'))) _readWorkshop();
+      final newEngine = _state.engineId != next.engineId || !_connected;
+      final adopt = _awaitingControls || !_configDirty || (draft == _draftRevision &&
           (method == 'setConfig' || method == 'setTune'));
       bool resetPart = false;
       var stalledNow = false;
@@ -300,7 +390,27 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
           _config = next.configValues;
           _tune = _appliedTune;
         }
+        if (_awaitingControls) {
+          _awaitingControls = _applying = false;
+          _benchCylinder = next.focusCylinder;
+        }
+        if (widget.spatial) {
+          if (changedFocus || changedEngine || changedCount || next.active || next.state != old.state ||
+              next.fault != old.fault || method == 'resetCold' || method == 'rebuild') {
+            _invalidateShop();
+          }
+          if (changedEngine && !next.isTwoStroke) {
+            _specRequest++;
+            _spec = _fittedSpec = null;
+            _part = null;
+            _buildPage = _BuildPage.home;
+          }
+        }
       });
+      if (_inBuild && newEngine && !_configDirty && !_applying) {
+        _benchCylinder = next.focusCylinder;
+        _readSpec();
+      }
       if (resetPart) _syncPartValue(null);
       if (stalledNow && _scroll.hasClients) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -364,6 +474,10 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
 
   void _selectEngine(int id) {
     if (id == _state.engineId) return;
+    if (widget.spatial && (_configDirty || _applying || _shopBusy)) {
+      _storageWarning('Finish the current build before changing engine.');
+      return;
+    }
     if (_isolatedPart != null) _clearIsolation();
     setState(() {
       _clearDrag();
@@ -375,29 +489,166 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
     _scroll.jumpTo(0);
   }
 
-  void _select(_Page page) {
+  void _select(_Page page, {bool picked = false}) {
     if (_scroll.hasClients) _scroll.jumpTo(0);
+    final entering = _page != page;
     setState(() {
       _clearDrag();
       _page = page;
+      if (widget.spatial && entering) {
+        _invalidateShop();
+        _previewRequest++;
+        _part = null;
+        _buildPage = _BuildPage.home;
+      }
     });
     _labelsNotifier.value = page == _Page.lab && _labelsOn;
+    if (_inBuild && !_configDirty && !_applying && (entering || _spec == null)) {
+      if (!picked) _benchCylinder = _state.focusCylinder;
+      _readSpec();
+    }
+    widget.onPageChanged?.call(page.index);
+  }
+
+  void _invalidateShop() {
+    _shopRequest++;
+    _results = null;
+    _shopError = null;
+  }
+
+  Future<void> _readSpec() async {
+    if (!widget.spatial || !_state.isTwoStroke || _configDirty) return;
+    final request = ++_specRequest;
+    _previewRequest++;
+    setState(() {
+      _spec = _fittedSpec = null;
+      _previewData = const {};
+      _benchError = null;
+    });
+    try {
+      final result = await benchCommand('spec', {'cylinder': _benchCylinder});
+      final spec = BenchSpec.fromMap(result);
+      if (!mounted || request != _specRequest) return;
+      setState(() => _spec = _fittedSpec = spec);
+      if (_inBuild) _previewBuild();
+    } catch (error) {
+      if (mounted && request == _specRequest) setState(() => _benchError = 'Cannot read parts. $error');
+    }
+  }
+
+  Map<String, dynamic> get _draftArgs => {
+    ..._config.toMap(), ..._tune.toMap(), ..._spec!.values, 'cylinder': _benchCylinder,
+  };
+
+  Future<void> _previewBuild() async {
+    if (!_inBuild || _spec == null || _applying) return;
+    final request = ++_previewRequest;
+    try {
+      final result = await benchCommand('preview', _draftArgs);
+      if (!mounted || request != _previewRequest) return;
+      setState(() {
+        _previewData = result;
+        _benchError = null;
+      });
+    } catch (error) {
+      if (mounted && request == _previewRequest) setState(() => _benchError = 'Preview unavailable. $error');
+    }
+  }
+
+  Future<void> _applyBuild() async {
+    if (!_inBuild || _applying || _spec == null || _shopBusy) return;
+    _previewRequest++;
+    setState(() {
+      _applying = true;
+      _benchError = null;
+      _invalidateShop();
+    });
+    try {
+      final result = await benchCommand('apply', _draftArgs);
+      if (!mounted) return;
+      final spec = BenchSpec.fromMap(result);
+      // The next fresh controls snapshot is authoritative, even if native
+      // clamped a value. A poll already in flight is superseded by _send.
+      setState(() {
+        _spec = _fittedSpec = spec;
+        _awaitingControls = true;
+      });
+      _send('getControls');
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _applying = false;
+        _benchError = 'Not applied. $error';
+      });
+      if (_scroll.hasClients) _scroll.jumpTo(0);
+    }
+  }
+
+  void _repair() {
+    if (_configDirty || _applying || _shopBusy) {
+      _storageWarning('Apply or reset your draft in Build before starting a repair.');
+      return;
+    }
+    _previewRequest++;
+    _specRequest++;
+    setState(_invalidateShop);
+    widget.onRepair?.call();
+  }
+
+  Future<void> _shop([int? action]) async {
+    if (!widget.spatial || _shopBusy || _applying || !_connected || _state.active ||
+        _dyno.pulling || (action != null && _configDirty)) {
+      return;
+    }
+    final request = ++_shopRequest;
+    final cylinder = _state.focusCylinder;
+    setState(() {
+      _results = null;
+      _shopError = null;
+      _shopBusy = true;
+    });
+    try {
+      final result = await benchCommand(action == null ? 'test' : 'service', {
+        'cylinder': cylinder, if (action != null) 'action': action,
+      });
+      if (!mounted) return;
+      if (action != null) {
+        _send('getControls');
+        if (request == _shopRequest) {
+          _benchCylinder = cylinder;
+          _readSpec();
+          _storageWarning('Service complete. Retest the fitted engine.');
+        }
+      } else if (request == _shopRequest) {
+        if (result['valid'] != true) throw StateError('No complete cycle. Check for seizure.');
+        setState(() => _results = result);
+      }
+    } catch (error) {
+      if (mounted && request == _shopRequest) setState(() => _shopError = '$error');
+    } finally {
+      if (mounted) setState(() => _shopBusy = false);
+    }
   }
 
   Future<void> _readWorkshop() async {
     _loadingWorkshop = true;
+    _libraryError = null;
     try {
       final raw = await _controls.invokeMethod<String>('getWorkshop');
-      if (!mounted || raw == null || raw.isEmpty) return;
-      final data = jsonDecode(raw);
-      if (data is Map) {
-        setState(() {
-          if (data['library'] is String) _library = data['library'];
-          if (data['reference'] is String) _savedRun = data['reference'];
-        });
+      if (!mounted) return;
+      final data = jsonDecode(raw == null || raw.isEmpty ? '{}' : raw);
+      if (data is! Map || (data['library'] != null && data['library'] is! String)) {
+        throw const FormatException('Unexpected workshop data.');
       }
+      setState(() {
+        if (data['library'] is String) _library = data['library'];
+        if (data['reference'] is String) _savedRun = data['reference'];
+        _libraryReady = true;
+      });
     } on Exception {
-      _storageWarning('Could not load the workshop.');
+      if (!mounted) return;
+      setState(() => _libraryError = 'Could not load the workshop.');
+      _storageWarning(_libraryError!);
     }
   }
 
@@ -411,7 +662,10 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
       _library = library ?? _library;
       _savedRun = reference ?? _savedRun;
     });
-    final data = jsonEncode({'library': _library, 'reference': _savedRun});
+    final data = jsonEncode({
+      if (!widget.spatial || library != null) 'library': _library,
+      if (!widget.spatial || reference != null) 'reference': _savedRun,
+    });
     try {
       if (await _controls.invokeMethod<bool>('saveWorkshop', {'data': data}) == true) return;
     } on Exception {
@@ -420,23 +674,44 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
     _storageWarning('Workshop changes saved for this session only.');
   }
 
-  void _stage(EngineConfigValues geometry, EngineTuneValues tune) {
+  void _stage(EngineConfigValues geometry, EngineTuneValues tune, [BenchSpec? spec]) {
+    if (_applying || (widget.spatial && (_spec == null || _shopBusy))) return;
     setState(() {
       _draftRevision++;
+      // A kit can request matching rings (0). A subsequent manual rebore
+      // must keep that kit's size, not silently supply another set.
+      if (spec == null && _spec?[SpecField.ringNominalBoreMm] == 0 && geometry.bore != _config.bore) {
+        spec = _spec!.edit(SpecField.ringNominalBoreMm, _config.bore);
+      }
+      _spec = spec ?? _spec;
       _config = geometry.clamped();
       _tune = tune;
+      _previewData = const {};
+      _benchError = null;
+      if (_part == BenchPart.secondRing && _spec?[SpecField.ringCount] == 1) {
+        _part = BenchPart.topRing;
+      }
     });
+    if (_inBuild) _previewBuild();
     widget.onSnapshot?.call(_snapshot);
   }
 
   void _editConfig(EngineConfigValues next) => _stage(next, _tune);
-  void _stagePreset(EnginePreset preset) =>
-      _editConfig(preset.values.copyWith(cylinders: _config.cylinders));
-  void _resetConfig() => _stage(_state.configValues, _appliedTune);
+  void _stagePreset(EnginePreset preset) {
+    if (_inBuild) widget.onBenchFocus?.call(0);
+    _stage(preset.values.copyWith(cylinders: _config.cylinders), _tune,
+        _spec?.edit(SpecField.ringNominalBoreMm, 0));
+  }
+  void _resetConfig() {
+    _stage(_state.configValues, _appliedTune, _fittedSpec);
+    if (_inBuild) widget.onBenchFocus?.call(_part?.target ?? 0);
+  }
 
   void _applyConfig() {
     if (!_connected || !_configDirty || _dyno.pulling) return;
-    if (_config.sameAs(_state.configValues)) {
+    if (widget.spatial) {
+      _applyBuild();
+    } else if (_config.sameAs(_state.configValues)) {
       _send('setTune', _tune.toMap());
     } else {
       _send('setConfig', _config.toMap(), _tune.sameAs(_appliedTune) ? null : _tune);
@@ -445,25 +720,15 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
 
   void _openHealth() {
     if (_page != _Page.lab || _labTab != _LabTab.health) {
-      if (_scroll.hasClients) _scroll.jumpTo(0);
-      setState(() {
-        _clearDrag();
-        _page = _Page.lab;
-        _labTab = _LabTab.health;
-      });
-      _labelsNotifier.value = _labelsOn;
+      _labTab = _LabTab.health;
+      _select(_Page.lab);
     }
   }
 
   void _openDyno() {
     if (_page != _Page.lab || _labTab != _LabTab.dyno) {
-      if (_scroll.hasClients) _scroll.jumpTo(0);
-      setState(() {
-        _clearDrag();
-        _page = _Page.lab;
-        _labTab = _LabTab.dyno;
-      });
-      _labelsNotifier.value = _labelsOn;
+      _labTab = _LabTab.dyno;
+      _select(_Page.lab);
     }
   }
 
@@ -1006,6 +1271,27 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
 
   Widget _status(bool run) {
     final s = _state;
+    if (_inBuild && _connected) {
+      return Row(spacing: 6, children: [
+        if (_buildPage != _BuildPage.home || widget.onBenchBack != null)
+          IconButton(
+            key: const Key('build-back'),
+            tooltip: _part != null ? 'Back to parts' : _buildPage == _BuildPage.home ? 'Back' : 'Back to Build',
+            onPressed: () { if (!backInBuild()) widget.onBenchBack?.call(); },
+            icon: const Icon(Icons.arrow_back, size: 20, color: InkTone.warning))
+        else
+          const Icon(Icons.handyman_outlined, size: 18, color: InkTone.warning),
+        Expanded(child: Semantics(header: true, child: FittedBox(
+          fit: BoxFit.scaleDown, alignment: Alignment.centerLeft,
+          child: Text(_part?.label ?? _buildPage.title,
+            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700))))),
+        if (s.cylinders > 1) Text('C${_benchCylinder + 1}', style: instrumentStyle),
+        if (s.active || _dyno.pulling) SizedBox(width: 70, child: _stop())
+        else Flexible(child: FittedBox(fit: BoxFit.scaleDown, child: Text(
+          '${_config.totalDisplacementCc.toStringAsFixed(1)} cc',
+          style: instrumentStyle.copyWith(color: InkTone.muted)))),
+      ]);
+    }
     final warning = s.state == 5 || (s.reason != 0 && s.reason != 9);
     final color = !_connected || s.paused ? InkTone.muted
         : warning ? InkTone.warning : s.active ? InkTone.running : InkTone.muted;
@@ -1505,6 +1791,14 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
               if (_scroll.hasClients) _scroll.jumpTo(0);
               setState(() => _labTab = tab);
             }, 'lab'),
+        if (widget.spatial && s.isTwoStroke && _labTab == _LabTab.cycle)
+          Wrap(spacing: 6, children: [
+            TextButton.icon(onPressed: _openHealth, icon: const Icon(Icons.speed, size: 16),
+              label: const Text('Shop tests')),
+            if (widget.onRepair != null)
+              TextButton.icon(onPressed: _repair, icon: const Icon(Icons.build_outlined, size: 16),
+                label: const Text('Ring repair')),
+          ]),
         switch (_labTab) {
           _LabTab.cycle => _guide(),
           _LabTab.gauges => Column(
@@ -1831,9 +2125,113 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
 
   // --- Build workspace ------------------------------------------------------
 
+  Widget _repairLink() => FilledButton.icon(
+    key: const Key('bench-repair'),
+    style: FilledButton.styleFrom(backgroundColor: InkTone.warning, foregroundColor: InkTone.bed),
+    icon: const Icon(Icons.build_outlined, size: 18),
+    label: const Text('Ring repair'),
+    onPressed: _repair,
+  );
+
+  Widget _buildHome() {
+    final fitted = workshopBuildName(_library, _state.configValues, _appliedTune, _fittedSpec);
+    final menu = [
+      (_BuildPage.parts, Icons.layers_outlined),
+      (_BuildPage.geometry, Icons.straighten),
+      (_BuildPage.tuner, Icons.tune),
+      (_BuildPage.fluids, Icons.water_drop_outlined),
+      (_BuildPage.builds, Icons.folder_outlined),
+    ];
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(
+        'Fitted · $fitted   /   ${_state.configBore.toStringAsFixed(2)} × ${_state.configStroke.toStringAsFixed(2)} mm',
+        style: const TextStyle(color: InkTone.muted))),
+      BenchMenu([
+        for (final (page, icon) in menu)
+          (key: 'workshop-${page.name}', label: page.title, icon: icon, open: () => _showBuildPage(page)),
+        (key: 'build-health-link', label: 'Shop tests', icon: Icons.speed, open: _openHealth),
+      ]),
+      const SizedBox(height: 6),
+      if (widget.onRepair != null) _repairLink(),
+      const Text('Tap the engine to inspect a part. Changes stay in the draft until you apply them.',
+        style: TextStyle(color: InkTone.muted, fontSize: 12)),
+      const SectionTitle('Engine'),
+      Row(spacing: 6, children: [
+        for (final (id, label) in [(1, 'Two-stroke'), (0, 'Four-stroke')])
+          Expanded(child: _choice(label, _state.engineId == id,
+              _state.engineIsAvailable(id) ? () => _selectEngine(id) : null)),
+      ]),
+    ]);
+  }
+
+  Widget _spatialEditor() {
+    final spec = _spec;
+    final fitted = _fittedSpec;
+    final part = _part;
+    if (spec == null || fitted == null) {
+      return _benchError == null ? const LinearProgressIndicator(color: InkTone.warning)
+          : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Text(_benchError!, style: const TextStyle(color: InkTone.stop)),
+              OutlinedButton(onPressed: _readSpec, child: const Text('Retry')),
+            ]);
+    }
+    void edit(BenchSpec value) => _stage(_config, _tune, value);
+    void focus(int target) => widget.onBenchFocus?.call(target);
+    WorkshopPanel workshop(WorkshopPane pane, {List<String>? dials}) => WorkshopPanel(
+      pane: pane, dials: dials, spec: spec,
+      geometry: _config, tune: _tune, library: _library,
+      onLibrary: (value) => _saveWorkshop(library: value),
+      onLoad: _stage, onLoadBuild: _stage, onFocus: focus,
+      onTune: (tune) => _stage(_config, tune),
+    );
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (_benchError != null)
+        Semantics(liveRegion: true, child: Text(_benchError!, style: const TextStyle(color: InkTone.stop))),
+      if (_shopBusy) const LinearProgressIndicator(color: InkTone.warning),
+      if (_buildPage == _BuildPage.parts && _state.cylinders > 1 && part == null) ...[
+          Wrap(spacing: 5, runSpacing: 4, children: [
+            for (var i = 0; i < _state.cylinders; i++)
+              _choice('C${i + 1}', _benchCylinder == i,
+                _configDirty || _applying || _shopBusy || _benchCylinder == i ? null : () {
+                  _pickBenchCylinder(i);
+                  _readSpec();
+                }, key: Key('bench-cylinder-$i')),
+          ]),
+        const Padding(padding: EdgeInsets.symmetric(vertical: 4), child: Text(
+          'Build edits apply across the bank. Use Ring repair to service one cylinder.',
+          style: TextStyle(color: InkTone.muted, fontSize: 12))),
+      ],
+      AbsorbPointer(absorbing: _applying || _shopBusy, child: switch (_buildPage) {
+        _BuildPage.home => _buildHome(),
+        _BuildPage.geometry => _configEditor(_state),
+        _BuildPage.tuner => workshop(WorkshopPane.tuner),
+        _BuildPage.builds when !_libraryReady => _libraryError == null
+            ? const LinearProgressIndicator(color: InkTone.warning)
+            : OutlinedButton(onPressed: _readWorkshop, child: Text('$_libraryError Retry')),
+        _BuildPage.builds => workshop(WorkshopPane.builds),
+        _BuildPage.fluids => BenchFields(fields: fluidFields, spec: spec, fitted: fitted,
+            bore: _config.bore, onChanged: edit, onFocus: () => focus(3)),
+        _BuildPage.parts => PartsEditor(
+          part: part, spec: spec, fitted: fitted, bore: _config.bore,
+          preview: _previewData, onChanged: edit, onFocus: focus,
+          onInspect: (p) => inspectPart(p.id, _benchCylinder),
+          geometry: part == null || part.geometry.isEmpty ? null : _configEditor(_state, only: part.geometry),
+          tune: part == null || part.tune.isEmpty ? null : workshop(WorkshopPane.tuner, dials: part.tune),
+          repair: widget.onRepair == null ? null : _repairLink(),
+        ),
+      }),
+      if (_specChanges.isNotEmpty) ...[
+        const SectionTitle('Parts & fluids · fitted → draft'),
+        Readings({for (final f in _specChanges) f.label: '${f.format(fitted[f])} → ${f.format(spec[f])}'}),
+      ],
+      if (_snapshot.differences.isNotEmpty) DraftComparison(_snapshot),
+    ]);
+  }
+
   Widget _build() {
     final s = _state;
     if (!_connected) return const Text('Waiting for engine measurements…');
+    if (_inBuild) return _spatialEditor();
     final draftName = workshopBuildName(_library, _config, _tune);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1880,44 +2278,28 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
     );
   }
 
-  Widget _configEditor(EngineControlsState s) {
+  Widget _configEditor(EngineControlsState s, {List<String>? only}) {
     final c = _config;
     final fitted = s.configValues;
-    PrecisionReel reel(String id, String label, String unit, double value, double applied,
-        double min, double max, EngineConfigValues Function(double) edit,
-        {double step = .01, int decimals = 2, String? description}) => PrecisionReel(
+    MapEntry<String, PrecisionReel> reel(String id, String label, String unit, double value,
+        double applied, double min, double max, EngineConfigValues Function(double) edit,
+        {double step = .01, int decimals = 2, String? description}) => MapEntry(id, PrecisionReel(
       key: Key('config-$id'), label: label, unit: unit, value: value, applied: applied,
       min: min, max: max, step: step, decimals: decimals, description: description,
+      onFocus: !widget.spatial ? null : () => widget.onBenchFocus?.call(switch (id) {
+        'stroke' || 'rod' || 'mps' => 2,
+        'reed' => 3,
+        'exhaust' || 'transfer' => 4,
+        'pipe' => 5,
+        _ => 1,
+      }),
       onChanged: (v) => _editConfig(edit(v)),
-    );
+    ));
     final shapeStock = sameGeometryShape(c, const EngineConfigValues());
     final configLabel = shapeStock
         ? 'Stock${c.cylinders > 1 ? ' × ${c.cylinders}' : ''}'
         : 'Custom${c.cylinders > 1 ? ' × ${c.cylinders}' : ''}';
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const SectionTitle('Cylinders'),
-        Row(spacing: 4, children: [
-          for (var n = configCylindersMin; n <= configCylindersMax; n++)
-            Expanded(
-              child: _choice(
-                '$n',
-                c.cylinders == n,
-                () => _editConfig(c.copyWith(cylinders: n)),
-                key: Key('config-cylinders-$n'),
-              ),
-            ),
-        ]),
-        Text(
-          c.cylinders > 1
-              ? '${c.cylinders} identical cylinders on one crankshaft · ${c.displacementCc.toStringAsFixed(2)} × ${c.cylinders} = '
-                  '${c.totalDisplacementCc.toStringAsFixed(2)} cc · even firing every ${_trimmed(360 / c.cylinders, 1)}°'
-              : 'Single cylinder. Each added cylinder shares the crankshaft and fires evenly every 360°/N.',
-          style: const TextStyle(color: InkTone.muted, fontSize: 12),
-        ),
-        const SizedBox(height: 2),
-        InstrumentGrid(children: [
+    final reels = Map.fromEntries([
           reel('bore', 'Bore', 'mm', c.bore, fitted.bore, configBoreMin, configBoreMax,
               (v) => _config.copyWith(bore: v)),
           reel('stroke', 'Stroke', 'mm', c.stroke, fitted.stroke, configStrokeMin, configStrokeMax,
@@ -1940,6 +2322,41 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
               0, configPipeMax, (v) => _config.copyWith(pipeLength: v),
               step: 5, decimals: 0,
               description: '0 = automatic tuned length. Otherwise 300–1800 mm from exhaust face to baffle midpoint.'),
+    ]);
+    if (only != null) {
+      return Column(children: [for (final id in only) reels[id]!]);
+    }
+    final trapped = _previewData['trappedCompression'] as num? ?? c.trappedCompression;
+    final exhaust = _previewData['exhaustTiming'] as num? ?? c.exhaustTiming;
+    final transfer = _previewData['transferTiming'] as num? ?? c.transferTiming;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SectionTitle('Cylinders'),
+        Row(spacing: 4, children: [
+          for (var n = configCylindersMin; n <= configCylindersMax; n++)
+            Expanded(
+              child: _choice(
+                '$n',
+                c.cylinders == n,
+                () {
+                  if (widget.spatial) widget.onBenchFocus?.call(0);
+                  _editConfig(c.copyWith(cylinders: n));
+                },
+                key: Key('config-cylinders-$n'),
+              ),
+            ),
+        ]),
+        Text(
+          c.cylinders > 1
+              ? '${c.cylinders} identical cylinders on one crankshaft · ${c.displacementCc.toStringAsFixed(2)} × ${c.cylinders} = '
+                  '${c.totalDisplacementCc.toStringAsFixed(2)} cc · even firing every ${_trimmed(360 / c.cylinders, 1)}°'
+              : 'Single cylinder. Each added cylinder shares the crankshaft and fires evenly every 360°/N.',
+          style: const TextStyle(color: InkTone.muted, fontSize: 12),
+        ),
+        const SizedBox(height: 2),
+        InstrumentGrid(children: [
+          ...reels.values,
           InstrumentField(label: 'Displacement   cc', readOnly: true,
             changed: fitted.displacementCc != c.displacementCc || fitted.cylinders != c.cylinders,
             child: FittedBox(fit: BoxFit.scaleDown, child: Text(
@@ -1959,9 +2376,9 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
           'Displacement': '${c.displacementCc.toStringAsFixed(2)} cc',
           if (c.cylinders > 1)
             'Total displacement': '${c.totalDisplacementCc.toStringAsFixed(2)} cc (${c.cylinders} × ${c.displacementCc.toStringAsFixed(2)})',
-          'Trapped compression': '${c.trappedCompression.toStringAsFixed(2)}:1',
-          'Exhaust duration': '${_trimmed(c.exhaustDuration, 2)}°',
-          'Transfer duration': '${_trimmed(c.transferDuration, 2)}°',
+          'Trapped compression': '${trapped.toStringAsFixed(2)}:1',
+          'Exhaust duration': '${_trimmed(360.0 - 2 * exhaust, 2)}°',
+          'Transfer duration': '${_trimmed(360.0 - 2 * transfer, 2)}°',
           'Rev limit': '${c.cutRpm.round()} rpm at ${c.maxMeanPistonSpeed.toStringAsFixed(1)} m/s',
           'Pipe resonance': '${c.pipePeakRpm.round()} rpm · total ${c.pipeTotalMm.round()} mm',
         }),
@@ -2005,7 +2422,26 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
     );
   }
 
-  Widget _draftActions() => Row(spacing: 6, children: [
+  Widget _draftActions() {
+    if (widget.spatial) {
+      final locked = _applying || _shopBusy || !_configDirty || _spec == null;
+      final count = _snapshot.differences.length + _specChanges.length;
+      final text = _applying ? 'Applying…' : _dyno.pulling ? 'Pull active · Locked'
+          : count == 0 ? 'No changes' : '$count staged · Apply stops engine';
+      return Row(spacing: 6, children: [
+        Expanded(child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft,
+          child: Text(text, style: TextStyle(color: _configDirty ? InkTone.warning : InkTone.muted)))),
+        Flexible(child: KeyedSubtree(key: const Key('config-reset'),
+            child: _transportKey('Reset', Icons.undo, locked ? null : _resetConfig))),
+        Flexible(child: FilledButton(
+          key: const Key('config-apply'),
+          style: FilledButton.styleFrom(backgroundColor: InkTone.warning, foregroundColor: InkTone.bed,
+              minimumSize: const Size(90, 36), shape: keyShape, padding: const EdgeInsets.symmetric(horizontal: 6)),
+          onPressed: locked || _dyno.pulling ? null : _applyConfig,
+          child: const FittedBox(fit: BoxFit.scaleDown, child: Text('Apply')))),
+      ]);
+    }
+    return Row(spacing: 6, children: [
         Expanded(flex: 2, child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft,
           child: Text(_dyno.pulling ? 'Pull active · Locked' : _configDirty
             ? '${_snapshot.differences.length} changes · Apply stops engine'
@@ -2050,6 +2486,7 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
           ),
         ),
       ]);
+  }
 
   Widget _fourStrokeConfig(EngineControlsState s) {
     return Column(
@@ -2087,6 +2524,40 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
     );
   }
 
+  Widget _shopTools() {
+    final stopped = !_state.active && !_dyno.pulling && _state.actualRpm.abs() < 1;
+    final ready = stopped && !_shopBusy && !_applying;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      const SectionTitle('Shop tests · simulated'),
+      const Text('Fitted engine only. Air-only motoring, closed-TDC leak-down and crankcase hold.',
+          style: TextStyle(color: InkTone.muted, fontSize: 12)),
+      if (!stopped)
+        const Text('Stop the engine and finish any pull first.', style: TextStyle(color: InkTone.warning)),
+      if (_configDirty)
+        const Text('Apply or reset in Build before service.', style: TextStyle(color: InkTone.warning)),
+      FilledButton(
+        key: const Key('shop-run-diagnostics'),
+        style: FilledButton.styleFrom(backgroundColor: InkTone.warning, foregroundColor: InkTone.bed),
+        onPressed: ready ? () => _shop() : null,
+        child: Text(_shopBusy ? 'Working…' : 'Test compression & leaks')),
+      if (_shopError != null) Semantics(liveRegion: true, child: Text(_shopError!,
+          style: const TextStyle(color: InkTone.stop))),
+      if (_results != null) ShopResults(_results!),
+      if (widget.onRepair != null) _repairLink(),
+      ExpansionTile(tilePadding: EdgeInsets.zero, title: const Text('Other service', style: TextStyle(fontSize: 14)),
+        children: [
+          const Text('Service changes the fitted engine immediately.',
+            style: TextStyle(color: InkTone.muted, fontSize: 12)),
+          Wrap(spacing: 6, children: [
+            for (final (action, label) in [(2, 'Hone bore'), (3, 'New piston'),
+                (4, 'New crank seals'), (5, 'New gaskets + torque'), (6, 'Clean plug'), (7, 'Age +10 h soak')])
+              OutlinedButton(onPressed: ready && !_configDirty ? () => _shop(action) : null,
+                child: Text(label)),
+          ]),
+        ]),
+    ]);
+  }
+
   Widget _healthTab() {
     final s = _state;
     if (!_connected) return const Text('Waiting for engine measurements…');
@@ -2094,11 +2565,13 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (widget.spatial && s.isTwoStroke) _shopTools(),
         HealthPanel(
           state: s,
           subject: focus,
           rebuildLabel: 'Rebuild engine…',
-          onRebuild: _connected ? _confirmRebuild : null,
+          onRebuild: _connected && (!widget.spatial ||
+              (!_configDirty && !s.active && !_dyno.pulling && !_shopBusy && !_applying)) ? _confirmRebuild : null,
         ),
         if (s.isTwoStroke && s.cylinders > 1) ...[
           const SectionTitle('All cylinders'),

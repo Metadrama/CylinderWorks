@@ -254,6 +254,9 @@ static void healthBookkeeping() {
     assert(f.Telemetry().fouling >= 0.88);
     f.SetFault(7);
     assert(f.Telemetry().wear >= 0.72);
+    assert(f.HealthAt(0).boreWear == 0 && f.HealthAt(0).ringWear > 0);
+    f.ServicePart(1);
+    assert(!f.Telemetry().fault && !f.Telemetry().wear && f.Telemetry().fouling >= .88);
     f.SetFault(0);
     f.Rebuild();
     assert(f.Telemetry().fouling == 0 && f.Telemetry().wear == 0);
@@ -265,6 +268,49 @@ static void healthBookkeeping() {
         f.Rebuild();
         assert(!f.Telemetry().fault && !f.Telemetry().wear && !f.Telemetry().fouling);
     }
+}
+
+static void persistentSlotHealth() {
+    using engine::HealthState;
+    const auto legacy = HealthState::FromJson(R"({"wear":0.36,"knocks":13,"heatDamage":0.15})");
+    assert(legacy.ringWear == .36 && legacy.boreWear == .36);
+    ColdStart original(1);
+    auto spec = original.Spec();
+    spec.topEnd.coldEndGapMm = .32;
+    original.SetSpec(spec);
+    original.RestoreHealthAt(0, legacy);
+    auto h = original.HealthAt(0);
+    assert(h.wear == .36 && h.knocks == 13 && h.heatDamage == .15);
+    assert(h.coldEndGapMm == .32 && h.ringNominalBoreMm == 54);
+    h.ringWear = .67;
+    h.boreWear = .16;
+    h.sealWear = .48;
+    h.gasketDamage = .31;
+    h.knockDamage = .23456789012345;
+    h.overRevDamage = .052;
+    h.fouling = .38;
+    original.RestoreHealthAt(0, h);
+    const auto json = original.HealthAt(0).ToJson();
+    assert(HealthState::FromJson(json).ToJson() == json);
+
+    EngineConfig rebore;
+    rebore.bore = 54.5;
+    ColdStart restored(1, rebore);
+    restored.RestoreHealthAt(0, HealthState::FromJson(json));
+    restored.ResetCold();
+    assert(restored.HealthAt(0).ToJson() == json);
+    assert(restored.FittedTopEnd(0).ringNominalBoreMm == 54);
+    assert(std::abs(restored.ColdRingGapMm(0) - (.32 + pi * (.5 + .08 * .16))) < 1e-12);
+    const auto d = restored.RunDiagnostics();
+    assert(d.valid && d.sealWear == .48 && d.headGasketLeakPct > 0);
+    assert(d.liveRingGapMm == d.coldRingGapMm && d.coldRingGapMm == restored.ColdRingGapMm(0));
+    assert(std::abs(d.livePtwClearanceMm - (.055 + .08 * .16)) < 1e-12);
+    restored.RestoreHealthAt(-1, {});
+    restored.RestoreHealthAt(1, {});
+    assert(restored.HealthAt(0).ToJson() == json);
+    const auto bad = HealthState::FromJson(
+        R"({"wear":1e999,"knocks":-3,"boreWear":-1,"ringWear":3,"sealWear":null})");
+    assert(bad.wear == 0 && bad.knocks == 0 && bad.boreWear == 0 && bad.ringWear == 1 && bad.sealWear == 0);
 }
 
 static double runUntil(ColdStart& s, double seconds, double step) {
@@ -420,6 +466,7 @@ int main() {
     customGeometry();
     customSolver();
     healthBookkeeping();
+    persistentSlotHealth();
     thermalNominal();
     blockedCooling();
     detonation();

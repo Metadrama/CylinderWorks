@@ -1,38 +1,6 @@
 package com.example.cylinderworks.engine
 
 import android.content.SharedPreferences
-import java.util.concurrent.Executors
-
-// Keep potentially large JSON out of the frequently rewritten health preferences.
-// Serialize reads and commits off the platform thread, even across view recreation.
-internal class WorkshopStore(private val preferences: SharedPreferences) {
-    private companion object {
-        const val MAX_BYTES = 512 * 1024
-        val io = Executors.newSingleThreadExecutor()
-    }
-
-    private fun fits(data: String) = data.length <= MAX_BYTES && data.toByteArray().size <= MAX_BYTES
-
-    fun get(reply: (String) -> Unit) {
-        io.execute {
-            val data = runCatching { preferences.getString("data", "") }.getOrNull()
-            reply(data?.takeIf(::fits).orEmpty())
-        }
-    }
-
-    fun save(data: String?, reply: (Boolean) -> Unit) {
-        if (data == null || data.length > MAX_BYTES) {
-            reply(false)
-            return
-        }
-        io.execute {
-            val saved = fits(data) && runCatching {
-                preferences.edit().putString("data", data).commit()
-            }.getOrDefault(false)
-            reply(saved)
-        }
-    }
-}
 
 data class EngineTune(
     val carbMm: Double,
@@ -64,9 +32,8 @@ data class EngineTune(
 }
 
 /**
- * Persists the configured two-stroke dimensions, tune and each engine's wear/damage
- * in the app's "engine" preferences file. Doubles use exact round-trip strings
- * so a restored configuration stays identical to the native clamped values.
+ * Read-only migration source for two-stroke builds. Four-stroke wear remains
+ * in preferences, independent of the installed two-stroke workshop.
  */
 internal class EngineStore(private val preferences: SharedPreferences) {
     data class Config(
@@ -120,52 +87,8 @@ internal class EngineStore(private val preferences: SharedPreferences) {
         )
     }
 
-    fun saveConfig(config: Config) {
-        preferences.edit()
-            .putString("config.bore", config.bore.toString())
-            .putString("config.stroke", config.stroke.toString())
-            .putString("config.rod", config.rod.toString())
-            .putString("config.compression", config.compression.toString())
-            .putString("config.exhaustTiming", config.exhaustTiming.toString())
-            .putString("config.transferTiming", config.transferTiming.toString())
-            .putString("config.reedLift", config.reedLift.toString())
-            .putString("config.cylinders", config.cylinders.coerceIn(1, 5).toString())
-            .putString("config.maxMeanPistonSpeed", config.maxMeanPistonSpeed.toString())
-            .putString("config.pipeLength", config.pipeLength.toString())
-            .apply()
-    }
-
-    fun configFromSnapshot(snapshot: Map<String, Any?>): Config? {
-        fun value(key: String): Double? =
-            (snapshot[key] as? Number)?.toDouble()?.takeIf { it.isFinite() }
-        return Config(
-            value("configBore") ?: return null,
-            value("configStroke") ?: return null,
-            value("configRod") ?: return null,
-            value("configCompression") ?: return null,
-            value("configExhaustTiming") ?: return null,
-            value("configTransferTiming") ?: return null,
-            value("configReedLift") ?: return null,
-            ((snapshot["configCylinders"] as? Number)?.toInt() ?: 1).coerceIn(1, 5),
-            value("configMaxMeanPistonSpeed") ?: 21.0,
-            value("configPipeLength") ?: 0.0,
-        )
-    }
-
     fun loadTune(): EngineTune? = EngineTune.read { key ->
         preferences.getString("tune.$key", null)?.toDoubleOrNull()
-    }
-
-    fun saveTune(tune: EngineTune) {
-        preferences.edit()
-            .putString("tune.carbMm", tune.carbMm.toString())
-            .putString("tune.pilotPct", tune.pilotPct.toString())
-            .putString("tune.mainPct", tune.mainPct.toString())
-            .putString("tune.advanceDeg", tune.advanceDeg.toString())
-            .putString("tune.flywheelKg", tune.flywheelKg.toString())
-            .putString("tune.reedPct", tune.reedPct.toString())
-            .putString("tune.coolingPct", tune.coolingPct.toString())
-            .apply()
     }
 
     fun loadHealth(engineId: Int, slot: Int = 0): Health {
