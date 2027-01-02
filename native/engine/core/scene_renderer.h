@@ -59,8 +59,17 @@ public:
     struct PartAnchors {
         std::array<double, 14> coords{};
         unsigned mask = 0;
+        int selectedPart=-1;
+        int selectedCylinder=0;
+        unsigned groupMask=0;
+        float dim[4]={0,0,0,0};
+        float dimValueMm=0;
+        bool dimValid=false;
     };
     PartAnchors ProjectPartAnchors() const;
+    // Selection highlight: part id (TopPart2T in Build, -1 clears), cylinder
+    // (-1 = all), and a bitmask of related part ids for the group highlight.
+    void SetSelection(int part, int cylinder, unsigned groupMask);
 
 private:
     void CancelFocus();
@@ -82,6 +91,8 @@ private:
     int quality_ = 0;
     float frameMs_ = 16.67f;
     int slowFrames_ = 0, fastFrames_ = 0;
+    int selectedPart_ = -1, selectedCylinder_ = 0;
+    unsigned groupMask_ = 0;
 };
 
 } // namespace engine

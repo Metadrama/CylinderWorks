@@ -506,9 +506,24 @@ void EngineRenderer::HandCrank(float deltaDegrees) {
     scene_.Core().HandCrank(deltaDegrees);
 }
 
-int EngineRenderer::PickPart(float nx, float ny) const {
+int EngineRenderer::PickPart(float nx, float ny) {
     std::scoped_lock lock(mutex_);
-    return scene_.PickPart(nx, ny);
+    const int raw = scene_.PickPart(nx, ny);
+    // Decode the inline-cylinder encoding ((cylinder+1)*100 + part) the same
+    // way the UI does, and set the selection so the outline is immediate.
+    // raw=-1 clears the selection.
+    int part = raw, cylinder = scene_.Core().FocusCylinder();
+    if (raw >= 100) {
+        part = raw % 100;
+        cylinder = raw / 100 - 1;
+    }
+    scene_.SetSelection(part, cylinder, 0u);
+    return raw;
+}
+
+void EngineRenderer::SetSelection(int part, int cylinder, unsigned group) {
+    std::scoped_lock lock(mutex_);
+    scene_.SetSelection(part, cylinder, group);
 }
 
 void EngineRenderer::BenchFocus(int target, bool animate) {
@@ -613,6 +628,12 @@ EngineRenderer::ControlsSnapshot EngineRenderer::Controls() const {
     const auto anchors = scene_.ProjectPartAnchors();
     snapshot.partAnchors = anchors.coords;
     snapshot.partAnchorMask = anchors.mask;
+    snapshot.selectedPart = anchors.selectedPart;
+    snapshot.selectedCylinder = anchors.selectedCylinder;
+    snapshot.selectionGroupMask = anchors.groupMask;
+    for (int i = 0; i < 4; ++i) snapshot.dimEndpoints[i] = anchors.dim[i];
+    snapshot.dimValueMm = anchors.dimValueMm;
+    snapshot.dimValid = anchors.dimValid;
     return snapshot;
 }
 

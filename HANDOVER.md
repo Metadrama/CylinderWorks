@@ -1,4 +1,18 @@
-# CylinderWorks — Reference Lab (2027-01-02, v2.0.0-alpha.4)
+# CylinderWorks — Visual clarity (2027-01-02, v2.0.0-alpha.5)
+
+Local branch `feature/visual-alpha5` from committed alpha.4 `c87bbae`. Addresses the "still looks like a toy" feedback. No physics changes; Reference Lab and private-data handling unchanged.
+
+- **Selection highlight**: `uSelected`/`uGroup` uniforms; the exact picked part gets a crisp amber silhouette edge, group-mask siblings a fainter glow. Selection is pushed to native via `setSelection` (also auto-set on pick) and echoed per frame; Flutter sends it on every pick/isolate change and, during a repair job, on the inspected ring.
+- **Ring-gap dimension**: `GltfModel::RingGapEndpoints` reconstructs the two filed cut-face centers from the split-ring math; `ProjectPartAnchors` projects them into `dimEndpoints` with `dimValueMm` = effective cold gap, `dimValid` only when bench stage ≥ 3, a ring is selected and both points are on-screen. Flutter `DimensionOverlay` draws extension lines + dimension + mm label between the cut faces in the repair macro.
+- **Materials / cut faces**: refined metal/roughness (machined brighter/smoother, cast duller/rougher, ceramic dielectric); GLB `section`/`cut2t`/`*_section` materials and clip backfaces overridden to a calm warm-gray cut finish; thin machined-edge catch. Saturated colour now reserved for intake/exhaust function and selection.
+- **Chrome**: workbench camera tools auto-hide after ~2.5 s idle and wake on touch; console chrome unchanged; compact reframe/whole control stays available; part card shows a group-aware Assembly line.
+- Bridge: new `ControlsSnapshot`/map keys `selectedPart`, `selectedCylinder`, `selectionGroupMask`, `dimEndpoints`(4), `dimValueMm`, `dimValid`; additive Kotlin `setSelection` path; Dart `engine_state` parses them.
+- Verification: Flutter **117/117**; native optimized **12/12** and ASan/UBSan **12/12**, both on the final delivered tree. Linux release driven under Xvfb: before/after cut faces, the 1.851 mm gap callout between cut faces, piston selection + Assembly card, wide layout.
+- Delivery in Files: `CylinderWorks-2.0.0-alpha.5-arm64.apk` (versionCode 2019, SHA-256 `3b212d5ef51f0b1d007e91f41d7cc8a8bc5ac7780908ae93ad38e2aeea7e24f4`, dev cert, replay pack included) and `CylinderWorks-2.0.0-alpha.5-preview.png`. Private; do not publish. S21 Ultra device checks remain with the operator.
+
+---
+
+# Earlier: Reference Lab (2027-01-02, v2.0.0-alpha.4)
 
 Local branch `feature/reference-lab-alpha4`, based on the local alpha.3 tree. See [Reference Lab](docs/REFERENCE_LAB.md) for the offline build wrapper, playback controls and data contract. The existing two-stroke and four-stroke solvers are unchanged.
 

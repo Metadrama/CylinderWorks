@@ -243,6 +243,9 @@ class EngineRendererView(private val context: Context, private val lifecycle: Li
         override fun pickPart(nx: Float, ny: Float): Int =
             if (rendererHandle != 0L) NativeBridge.nativePickPart(rendererHandle, nx, ny) else -1
 
+        override fun setSelection(part: Int, cylinder: Int, group: Int) =
+            this@EngineRendererView.setSelection(part, cylinder, group)
+
         override fun benchFocus(target: Int, animate: Boolean) {
             if (rendererHandle != 0L) NativeBridge.nativeBenchFocus(rendererHandle, target, animate)
         }
@@ -442,6 +445,10 @@ class EngineRendererView(private val context: Context, private val lifecycle: Li
 
     fun setPartVisible(part: Int, visible: Boolean) {
         if (rendererHandle != 0L) NativeBridge.nativeSetPartVisible(rendererHandle, part, visible)
+    }
+
+    fun setSelection(part: Int, cylinder: Int, group: Int) {
+        if (rendererHandle != 0L) NativeBridge.nativeSetSelection(rendererHandle, part, cylinder, group)
     }
 
     fun setAngleDegrees(degrees: Float) {

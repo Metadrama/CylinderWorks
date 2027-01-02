@@ -554,6 +554,16 @@ FlValue* BuildControls(const DesktopHost* host) {
         fl_value_set_string_take(map, "partAnchorMask", fl_value_new_int(static_cast<int>(anchors.mask)));
         fl_value_set_string_take(map, "partAnchors",
             fl_value_new_float_list(anchors.coords.data(), 14));
+        fl_value_set_string_take(map, "selectedPart", fl_value_new_int(anchors.selectedPart));
+        fl_value_set_string_take(map, "selectedCylinder", fl_value_new_int(anchors.selectedCylinder));
+        fl_value_set_string_take(map, "selectionGroupMask",
+            fl_value_new_int(static_cast<int>(anchors.groupMask)));
+        const double dimEndpoints[4] = {
+            anchors.dim[0], anchors.dim[1], anchors.dim[2], anchors.dim[3],
+        };
+        fl_value_set_string_take(map, "dimEndpoints", fl_value_new_float_list(dimEndpoints, 4));
+        fl_value_set_string_take(map, "dimValueMm", fl_value_new_float(anchors.dimValueMm));
+        fl_value_set_string_take(map, "dimValid", fl_value_new_int(anchors.dimValid ? 1 : 0));
     }
     fl_value_set_string_take(map, "cameraPreset", fl_value_new_int(host->scene.CameraPreset()));
     fl_value_set_string_take(map, "quality", fl_value_new_int(host->scene.Quality()));
@@ -1045,10 +1055,25 @@ void ControlsHandler(FlMethodChannel* /*channel*/, FlMethodCall* call, gpointer 
         Respond(call, BuildControls(host));
         return;
     }
+    if (g_strcmp0(method, "setSelection") == 0) {
+        scene.SetSelection(static_cast<int>(ArgDouble(args, "part", -1.0)),
+                           static_cast<int>(ArgDouble(args, "cylinder", 0.0)),
+                           static_cast<unsigned>(ArgDouble(args, "group", 0.0)));
+        Respond(call, BuildControls(host));
+        return;
+    }
     if (g_strcmp0(method, "pickPart") == 0) {
-        const int part = scene.PickPart(static_cast<float>(ArgDouble(args, "nx", -1.0)),
-                                        static_cast<float>(ArgDouble(args, "ny", -1.0)));
-        Respond(call, fl_value_new_int(part));
+        const int raw = scene.PickPart(static_cast<float>(ArgDouble(args, "nx", -1.0)),
+                                       static_cast<float>(ArgDouble(args, "ny", -1.0)));
+        // Decode the inline-cylinder encoding ((cylinder+1)*100 + part) and
+        // set the selection so the outline is immediate; raw=-1 clears it.
+        int part = raw, cylinder = core.FocusCylinder();
+        if (raw >= 100) {
+            part = raw % 100;
+            cylinder = raw / 100 - 1;
+        }
+        scene.SetSelection(part, cylinder, 0u);
+        Respond(call, fl_value_new_int(raw));
         return;
     }
     if (g_strcmp0(method, "setAssemblyJson") == 0) {

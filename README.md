@@ -2,7 +2,11 @@
 
 A real-time internal-combustion engine simulator and mechanical workshop for Android and Linux.
 
-Current version: **2.0.0-alpha.4** (Flutter build 18, ARM64, offline).
+Current version: **2.0.0-alpha.5** (Flutter build 19, ARM64, offline).
+
+## Visual clarity (alpha.5)
+
+The selected part gets a crisp amber edge highlight (group siblings fainter), and the ring end gap is dimensioned on the metal between its two cut faces during the repair macro. Cut faces now read as a calm warm-gray machined section instead of a saturated orange wash; machined, cast and dielectric materials are differentiated. Workbench camera tools auto-hide when idle and wake on touch; a compact reframe/whole control stays available.
 
 ## Reference Lab
 

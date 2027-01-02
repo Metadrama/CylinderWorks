@@ -75,6 +75,7 @@ object EngineControlRegistry {
         fun setClipZ(z: Float)
         fun handCrank(deltaDegrees: Float)
         fun pickPart(nx: Float, ny: Float): Int
+        fun setSelection(part: Int, cylinder: Int, group: Int)
         fun benchFocus(target: Int, animate: Boolean)
         fun benchCommand(json: String): String
         fun setAssemblyJson(json: String): String

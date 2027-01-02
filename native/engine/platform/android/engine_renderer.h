@@ -77,7 +77,11 @@ public:
     void SetViewportInsets(float left, float top, float right, float bottom);
     void SetClipZ(float z);
     void HandCrank(float deltaDegrees);
-    int PickPart(float nx, float ny) const;
+    // Picks a part and immediately echoes the selection into the renderer so
+    // the outline appears without waiting for Flutter to re-send setSelection.
+    int PickPart(float nx, float ny);
+    // part=-1 clears; group is a bitmask of related part ids.
+    void SetSelection(int part, int cylinder, unsigned group);
     void BenchFocus(int target, bool animate);
     std::string BenchCommand(const std::string& json);
     std::string WorkshopState() const;
@@ -103,6 +107,12 @@ public:
         std::array<HealthState, ColdStart::kMaxCylinders> cylinderHealth;
         std::array<double, 14> partAnchors;
         unsigned partAnchorMask;
+        // Selection echo and ring-gap dimension (alpha.5 bridge contract).
+        int selectedPart, selectedCylinder;
+        unsigned selectionGroupMask;
+        std::array<float, 4> dimEndpoints;
+        float dimValueMm;
+        bool dimValid;
         bool paused, resolutionScaleLocked, audioEnabled, audioAvailable, assembled;
         StartTelemetry telemetry;
         EngineConfig config;

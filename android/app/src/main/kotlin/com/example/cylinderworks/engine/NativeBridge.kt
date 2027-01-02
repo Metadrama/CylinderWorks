@@ -91,6 +91,7 @@ object NativeBridge {
     external fun nativeSetClipZ(handle: Long, z: Float)
     external fun nativeHandCrank(handle: Long, deltaDegrees: Float)
     external fun nativePickPart(handle: Long, nx: Float, ny: Float): Int
+    external fun nativeSetSelection(handle: Long, part: Int, cylinder: Int, group: Int)
     external fun nativeBenchFocus(handle: Long, target: Int, animate: Boolean)
     external fun nativeBenchCommand(handle: Long, json: String): String
     external fun nativeWorkshopState(handle: Long): String

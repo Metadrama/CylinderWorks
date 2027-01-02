@@ -477,6 +477,12 @@ class EngineControlsState {
     this.cylinderReadings = const [],
     this.partAnchors = const [],
     this.partAnchorMask = 0,
+    this.selectedPart = -1,
+    this.selectedCylinder = 0,
+    this.selectionGroupMask = 0,
+    this.dimEndpoints = const [0, 0, 0, 0],
+    this.dimValueMm = 0,
+    this.dimValid = false,
   });
 
   // Null identifies a legacy, governor-only host. Screw travel is relative
@@ -524,6 +530,13 @@ class EngineControlsState {
   // Normalised viewport points (0..1, origin top-left) per part group.
   final List<Offset> partAnchors;
   final int partAnchorMask;
+  // Selection echo and ring-gap dimension (alpha.5). selectedPart=-1 means
+  // nothing selected; selectionGroupMask flags related part ids. dimEndpoints
+  // is [ax, ay, bx, by] in the same normalised top-left space as partAnchors.
+  final int selectedPart, selectedCylinder, selectionGroupMask;
+  final List<double> dimEndpoints;
+  final double dimValueMm;
+  final bool dimValid;
 
   bool partHasAnchor(int part) =>
       part >= 0 &&
@@ -736,6 +749,20 @@ class EngineControlsState {
       }
       if (points.length == 7) anchors = List.unmodifiable(points);
     }
+    List<double> dimEndpoints = const [0, 0, 0, 0];
+    final rawDim = map['dimEndpoints'];
+    if (rawDim is List && rawDim.length == 4) {
+      final endpoints = <double>[];
+      for (final value in rawDim) {
+        if (value is! num || !value.isFinite) {
+          endpoints.clear();
+          break;
+        }
+        endpoints.add(value.toDouble());
+      }
+      if (endpoints.length == 4) dimEndpoints = List.unmodifiable(endpoints);
+    }
+    final rawDimValid = map['dimValid'];
     return EngineControlsState(
       rpm: number('rpm'),
       mechanicalIdle: map['mechanicalIdle'] is bool ? map['mechanicalIdle'] as bool : null,
@@ -824,6 +851,12 @@ class EngineControlsState {
       cylinderReadings: readings,
       partAnchors: anchors,
       partAnchorMask: anchors.isEmpty ? 0 : integer('partAnchorMask'),
+      selectedPart: integer('selectedPart', -1),
+      selectedCylinder: integer('selectedCylinder', 0),
+      selectionGroupMask: integer('selectionGroupMask', 0),
+      dimEndpoints: dimEndpoints,
+      dimValueMm: number('dimValueMm', 0),
+      dimValid: rawDimValid == true || (rawDimValid is num && rawDimValid != 0),
     );
   }
 }

@@ -44,6 +44,7 @@ uniform vec2 uBoreRoof; // two-stroke bore radius and chamber roof (app units)
 uniform float uSparkY;  // two-stroke electrode gap height (app units)
 uniform float uBoreZ;   // this module's axial origin along the crankshaft
 uniform vec4 uClipPlane; // xyz normal, w offset; zero normal disables
+uniform float uSelected, uGroup; // exact part highlight / fainter group siblings
 uniform int uTier, uEngine;
 out vec4 fragColor;
 
@@ -104,7 +105,7 @@ void main() {
         fragColor = gas(facing);
         return;
     }
-    vec3 baseColor = (clipped && !gl_FrontFacing) ? vec3(.56, .19, .07) : uColor;
+    vec3 baseColor = (clipped && !gl_FrontFacing) ? vec3(.40, .30, .25) : uColor;
     vec3 light = normalize(vec3(-.47,.82,.57));
     float key = max(dot(n,light),0.);
     float sky = .5+.5*n.y;
@@ -132,6 +133,8 @@ void main() {
         fresnel *= fresnel;
         vec3 tint = mix(vec3(1.),baseColor,metal);
         color += ao*(tint*((1.-.62*rough)*spec+.33*rim*rim)+vec3(.14,.19,.28)*fresnel);
+        // Thin machined-edge catch: smooth metal picks up a crisp grazing glint.
+        color += ao*tint*(1.-rough)*0.25*pow(1.-facing,6.);
         if (uTier==0) {
             // Two long studio reflections, softened by material roughness.
             float band = abs(abs(r.x+.17*r.z)-.65);
@@ -159,6 +162,13 @@ void main() {
         vec3 d=p-sparkPoint;
         float glow = 1./(1.+dot(d,d)*310.);
         color += vec3(.52,1.55,4.)*uCycle.w*glow*glow;
+    }
+    // Amber silhouette edge on the selected part (faint fill only, no wash);
+    // group siblings get the same edge at reduced strength.
+    float sel = max(uSelected, uGroup);
+    if (sel > 0.) {
+        vec3 amber = vec3(1., .71, .33);
+        color += sel*amber*(0.6*pow(1.-facing,3.)+0.10);
     }
     fragColor = vec4(sqrt(max(color/(.91+color*.36),vec3(0.))),1.);
 }
@@ -189,12 +199,15 @@ bool ReadBatch(const cgltf_primitive& prim, std::vector<Vertex>& vertices, std::
 struct PaletteEntry { const char* name; const char* hex; float metal, rough; };
 // Mirrors scripts/study/assembly.py palette appearance (linear base colour).
 bool LookupPalette(const char* name, float albedo[3], float& metal, float& rough) {
+    // Cast surfaces (casting/fins) read dull and rough; machined surfaces
+    // (steel/piston/crank) read bright and smooth. Ceramic is a dielectric.
+    // "section" is a calm warm-gray cut finish, not a saturated orange wash.
     static constexpr PaletteEntry kTable[] = {
-        {"crank","738097",.81f,.32f}, {"steel","cbd6dc",.79f,.24f}, {"dark","394556",.72f,.29f},
-        {"bronze","db9653",.74f,.32f}, {"piston","e1e6eb",.7f,.29f}, {"fins","a5b4c0",.74f,.34f},
-        {"section","e35a32",.30f,.34f}, {"casting","738499",.65f,.46f},
+        {"crank","738097",.84f,.26f}, {"steel","cbd6dc",.85f,.18f}, {"dark","394556",.72f,.29f},
+        {"bronze","db9653",.74f,.32f}, {"piston","e1e6eb",.78f,.22f}, {"fins","a5b4c0",.58f,.55f},
+        {"section","8f6a55",.22f,.58f}, {"casting","738499",.52f,.62f},
         {"intake","2ebcda",.48f,.29f}, {"exhaust","eb6445",.53f,.32f},
-        {"ceramic","fbfaf4",.0f,.20f}, {"brass","ecbb69",.73f,.27f},
+        {"ceramic","fbfaf4",.0f,.16f}, {"brass","ecbb69",.73f,.27f},
         {"iron","68788a",.78f,.32f},
     };
     if (!name) return false;
@@ -249,6 +262,8 @@ bool GltfModel::Load(const void* data, size_t size, int engineId) {
     sparkY_=glGetUniformLocation(id,"uSparkY");
     boreZ_=glGetUniformLocation(id,"uBoreZ");
     clipPlane_=glGetUniformLocation(id,"uClipPlane");
+    selected_=glGetUniformLocation(id,"uSelected");
+    group_=glGetUniformLocation(id,"uGroup");
     std::vector<Vertex> vertices;
     std::vector<uint32_t> indices;
     std::vector<bool> seen(jointCount, false);
@@ -276,6 +291,12 @@ bool GltfModel::Load(const void* data, size_t size, int engineId) {
         std::copy_n(pbr.base_color_factor,3,b.albedo);
         b.metal=pbr.metallic_factor;
         b.rough=pbr.roughness_factor;
+        // Cut faces read as a calm warm-gray machined section, not the asset's
+        // saturated orange wash; saturated colour is reserved for selection/faults.
+        if (matName && (std::strstr(matName,"section") || std::strcmp(matName,"cut2t")==0)) {
+            b.albedo[0]=0.276f; b.albedo[1]=0.143f; b.albedo[2]=0.088f;
+            b.metal=0.22f; b.rough=0.58f;
+        }
         if (!CreateBatch(b,vertices.data(),vertices.size(),indices.data(),indices.size())) {
             Destroy();
             return false;
@@ -389,6 +410,12 @@ void GltfModel::Destroy() {
     roofY_ = 1.655f;
     sparkPosY_ = 1.615f;
     proceduralTriangles_ = 0;
+    selectedPart_ = -1;
+    selectedCylinder_ = 0;
+    groupMask_ = 0;
+    ringRadiusMm_ = 27.;
+    ringGapMm_ = 0;
+    ringCount_ = 2;
 }
 
 void GltfModel::SetCustomGeometry(const Geometry2T* geometry, bool custom, int cylinders) {
@@ -436,10 +463,11 @@ void GltfModel::SetWorkbench(const Geometry2T& g, const EngineAssemblySpec& spec
     // churn the pipe/chassis or re-upload meshes for every pose or wear tick.
     const auto t = spec.topEnd.Clamped();
     const auto s = spec.gaskets.Clamped();
+    const TopEndLayout2T layout(g,spec);
     const std::array<double,16> key = {g.bore,g.stroke,g.pinY,g.chamberRoofY,g.exhaustRoofY,
         g.transferRoofY,s.baseGasketMm,s.headGasketMm,double(s.baseMaterial),double(s.headMaterial),
         t.coldClearanceMm,double(t.ringCount),double(t.ringProfile),double(t.ringCoating),
-        TopEndLayout2T(g,spec).gap,g.portBottomY};
+        layout.gap,g.portBottomY};
     if (key != benchKey_) {
         ReleaseProcedural(true);
         Append(BuildWorkbench2T(g,spec),true);
@@ -450,6 +478,9 @@ void GltfModel::SetWorkbench(const Geometry2T& g, const EngineAssemblySpec& spec
     wear_ = std::isfinite(wear) ? float(std::clamp(wear,0.,1.)) : 0.f;
     crownY_ = g.crownY;
     deckDelta_ = s.BaseDeltaMm();
+    ringRadiusMm_ = g.bore*.5;
+    ringGapMm_ = layout.gap;
+    ringCount_ = t.ringCount;
 }
 
 namespace {
@@ -536,6 +567,33 @@ GltfModel::Bounds GltfModel::WorkbenchBounds(const Geometry2T& g, const EngineAs
     return all;
 }
 
+void GltfModel::SetSelection(int part, int cylinder, unsigned groupMask) {
+    selectedPart_ = part;
+    selectedCylinder_ = cylinder;
+    groupMask_ = groupMask;
+}
+
+bool GltfModel::RingGapEndpoints(int cylinder, Vec3& a, Vec3& b) const {
+    if (engineId_ != 1 || stage_ < 3 || cylinder != cylinder_) return false;
+    int part = Ring(selectedPart_) ? selectedPart_ : TopRing2;
+    if (part == SecondRing2 && ringCount_ <= 1) part = TopRing2;
+    const double radius = ringRadiusMm_, gap = ringGapMm_;
+    if (!(radius > TopEndLayout2T::ringDepth) || !std::isfinite(gap) || gap < 0) return false;
+    // Same filed-end construction as AddSplitRing: parallel cuts whose chord
+    // at every radius equals the gap, evaluated at the mid-depth of the ring.
+    const double inner = radius - TopEndLayout2T::ringDepth;
+    const double mid = radius - TopEndLayout2T::ringDepth * .5;
+    const double cut = gap < 2*inner ? std::asin(std::min(1., gap/(2*mid))) : gap/(2*radius);
+    const double angle = TopEndLayout2T::GapAngle(part);
+    // Loose rings follow the removed liner (ServicePose, stage >= 3).
+    const double y = (crownY_ - TopEndLayout2T::RingOffset(part)
+                      + crownY_ - 43. + 16. + deckDelta_) * .01;
+    const float r = float(mid * .01);
+    a = {r*float(std::cos(angle+cut)), float(y), r*float(std::sin(angle+cut))};
+    b = {r*float(std::cos(angle-cut)), float(y), r*float(std::sin(angle-cut))};
+    return std::isfinite(a.x+a.y+a.z+b.x+b.y+b.z);
+}
+
 bool GltfModel::Active(const Batch& b) const {
     if (b.stand) return false;
     if (b.bench) return stage_ >= 0;
@@ -567,6 +625,12 @@ void GltfModel::Material(const Batch& b, int cylinder) const {
     const float shade = stage_ >= 0 && cylinder != cylinder_ ? .38f : 1.f-.55f*wear;
     glUniform3f(color_,shade*b.albedo[0],shade*b.albedo[1],shade*b.albedo[2]);
     glUniform2f(material_,b.metal,b.rough+.45f*wear);
+    const bool part = b.part >= 0 && b.part < 32;
+    const bool selected = part && b.part == selectedPart_ &&
+        (selectedCylinder_ < 0 || cylinder == selectedCylinder_);
+    const bool sibling = part && (groupMask_ & (1u << b.part));
+    glUniform1f(selected_,selected ? 1.f : 0.f);
+    glUniform1f(group_,sibling ? .4f : 0.f);
 }
 
 void GltfModel::Draw(const Mat4& vp, const Vec3& offset, const Vec3& camera,
@@ -595,6 +659,9 @@ void GltfModel::Draw(const Mat4& vp, const Vec3& offset, const Vec3& camera,
     glUniform1i(tier_,quality);
     glUniform1i(engine_,engineId_);
     glUniform2f(gas_,0,0);
+    // Stand and gas passes never call Material(); keep selection off them.
+    glUniform1f(selected_,0.f);
+    glUniform1f(group_,0.f);
     const bool useClip = clipZ < 1.9f;
     const auto setClip = [&](bool enable) {
         if (enable && useClip) glUniform4f(clipPlane_, 0.f, 0.f, -1.f, clipZ);
@@ -632,6 +699,8 @@ void GltfModel::Draw(const Mat4& vp, const Vec3& offset, const Vec3& camera,
     }
     bool blending = false;
     if (gas) {
+        glUniform1f(selected_,0.f);
+        glUniform1f(group_,0.f);
         for (const auto& b : meshes_) {
             if (b.gas == 0 || !accepts(b)) continue;
             const auto& joint = pose[b.joint];
@@ -678,6 +747,9 @@ void GltfModel::DrawInline(const Mat4& vp, const Vec3& offset, const Vec3& camer
     glUniform1i(tier_,quality);
     glUniform1i(engine_,engineId_);
     glUniform2f(gas_,0,0);
+    // Stand, chassis and shaft-end passes never call Material(); no selection.
+    glUniform1f(selected_,0.f);
+    glUniform1f(group_,0.f);
     glUniform4f(clipPlane_, 0.f, 0.f, 0.f, 0.f);
     const auto poseAt = [&](int cyl, int joint) -> const Pose& {
         return poses[cyl * J + joint];
@@ -755,6 +827,8 @@ void GltfModel::DrawInline(const Mat4& vp, const Vec3& offset, const Vec3& camer
     }
     // Gas overlays last, depth-tested without writes, per module.
     if (gas) {
+        glUniform1f(selected_,0.f);
+        glUniform1f(group_,0.f);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
         glDepthMask(GL_FALSE);

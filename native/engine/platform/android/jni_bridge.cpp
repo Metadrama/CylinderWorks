@@ -482,6 +482,14 @@ Java_com_example_cylinderworks_engine_NativeBridge_nativePickPart(JNIEnv*, jclas
 }
 
 JNIEXPORT void JNICALL
+Java_com_example_cylinderworks_engine_NativeBridge_nativeSetSelection(
+    JNIEnv*, jclass, jlong handle, jint part, jint cylinder, jint group) {
+    if (auto* renderer = FromHandle(handle)) {
+        renderer->SetSelection(part, cylinder, static_cast<unsigned>(group));
+    }
+}
+
+JNIEXPORT void JNICALL
 Java_com_example_cylinderworks_engine_NativeBridge_nativeBenchFocus(
         JNIEnv*, jobject, jlong handle, jint target, jboolean animate) {
     if (auto* renderer = FromHandle(handle)) renderer->BenchFocus(target, animate == JNI_TRUE);
@@ -648,6 +656,16 @@ Java_com_example_cylinderworks_engine_NativeBridge_nativeGetControls(JNIEnv* env
     };
     putInt("partAnchorMask", static_cast<jint>(controls.partAnchorMask));
     if (!putSamples("partAnchors", controls.partAnchors.data(), 14)) return nullptr;
+    putInt("selectedPart", controls.selectedPart);
+    putInt("selectedCylinder", controls.selectedCylinder);
+    putInt("selectionGroupMask", static_cast<jint>(controls.selectionGroupMask));
+    const double dimEndpoints[4] = {
+        controls.dimEndpoints[0], controls.dimEndpoints[1],
+        controls.dimEndpoints[2], controls.dimEndpoints[3],
+    };
+    if (!putSamples("dimEndpoints", dimEndpoints, 4)) return nullptr;
+    putDouble("dimValueMm", controls.dimValueMm);
+    putInt("dimValid", controls.dimValid ? 1 : 0);
     putDouble("angleDeg", controls.angleDeg);
     putDouble("offsetX", controls.offsetX);
     putDouble("offsetZ", controls.offsetZ);

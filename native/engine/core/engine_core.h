@@ -154,6 +154,16 @@ public:
     float ClipZ() const { return clipZ_; }
     // CPU ray-triangle pick against visible opaque parts; returns 0..6 or -1.
     int PickPart(const Vec3& rayOrigin, const Vec3& rayDir) const;
+    // Selection highlight state; part=-1 clears. Stored scalars only, safe to
+    // call from the control thread like the other live commands.
+    void SetSelection(int part, int cylinder, unsigned groupMask) {
+        assembly_.SetSelection(part, cylinder, groupMask);
+        assembly2_.SetSelection(part, cylinder, groupMask);
+    }
+    // Filed ring end-face centers for the gap dimension; see GltfModel.
+    bool RingGapEndpoints(int cylinder, Vec3& a, Vec3& b) const {
+        return assembly2_.RingGapEndpoints(cylinder, a, b);
+    }
     void SetInertia(float kgMetresSquared);
     void SetFriction(float coulombTorque, float viscousCoeff);
     float Inertia() const { return sim_.inertia; }

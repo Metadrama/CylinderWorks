@@ -322,6 +322,14 @@ class MainActivity : FlutterActivity() {
 						)
 						result.success(part)
 					}
+					"setSelection" -> {
+						controller.setSelection(
+							(call.argument<Number>("part") ?: -1).toInt(),
+							(call.argument<Number>("cylinder") ?: 0).toInt(),
+							(call.argument<Number>("group") ?: 0).toInt()
+						)
+						result.success(controller.controls())
+					}
 					"benchCommand" -> {
 						val json = (call.arguments as? Map<*, *>)?.get("json") as? String
 						if (json == null) result.error("invalid_argument", "Expected JSON string", null)

@@ -74,8 +74,10 @@ class _EngineRendererScreenState extends State<EngineRendererScreen> {
   late bool _workbench = widget.initialWorkbench;
   bool _expanded = false, _cut = false, _timeline = false;
   bool _repair = false, _job = false, _auto = true;
+  int? _repairRing;
   int _page = 0, _target = 0;
   int? _picked;
+  int? _pickedCylinder;
   double _dockHeight = 118;
   EdgeInsets? _lastInsets;
   final _dockKey = GlobalKey();
@@ -83,16 +85,70 @@ class _EngineRendererScreenState extends State<EngineRendererScreen> {
   final _monitor = ValueNotifier<ConsoleSnapshot?>(null);
   final _selectedPart = ValueNotifier<int?>(null);
   final _partLabels = ValueNotifier<bool>(false);
+  // Workbench chrome fades out after a short pointer idle; console chrome
+  // never hides. The compact frame bar stays so framing survives the fade.
+  static const _toolsIdle = Duration(milliseconds: 2500);
+  bool _toolsVisible = true;
+  Timer? _toolsTimer;
+  int? _lastSentPart;
+  int _lastSentCylinder = -1;
   EngineControlsPanelState? get _controls => _controlsKey.currentState;
   bool get _building => widget.initialWorkbench && !_workbench &&
       (_page == 2 || _repair) && _monitor.value?.state.isTwoStroke == true;
+  // The Build console page (not the repair macro, which also tears down).
+  bool get _buildConsole => !_workbench && !_repair && _page == 2;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedPart.addListener(_syncSelection);
+    if (_workbench) _startToolsIdle();
+  }
 
   @override
   void dispose() {
+    _toolsTimer?.cancel();
+    _selectedPart.removeListener(_syncSelection);
     _monitor.dispose();
     _selectedPart.dispose();
     _partLabels.dispose();
     super.dispose();
+  }
+
+  /// Echo the UI selection to the renderer so the exact part gets its edge
+  /// highlight. part = -1 clears; group stays 0 until group masks are wired.
+  void _syncSelection() {
+    if (!mounted) return;
+    final focus = _monitor.value?.state.focusCylinder ?? 0;
+    // During a repair job the inspected ring drives the dimension callout;
+    // outside it, the tapped/isolated part drives the edge highlight.
+    final part = _repair ? (_repairRing ?? -1) : (_picked ?? _selectedPart.value ?? -1);
+    final cylinder = _picked != null ? _pickedCylinder ?? focus : focus;
+    if (part == _lastSentPart && cylinder == _lastSentCylinder) return;
+    _lastSentPart = part;
+    _lastSentCylinder = cylinder;
+    _viewportChannel.invokeMethod<void>('setSelection', {
+      'part': part, 'cylinder': cylinder, 'group': 0,
+    }).catchError((_) {});
+  }
+
+  void _startToolsIdle() {
+    _toolsTimer?.cancel();
+    _toolsTimer = Timer(_toolsIdle, () {
+      if (mounted && _workbench) setState(() => _toolsVisible = false);
+    });
+  }
+
+  void _wakeTools() {
+    if (!_workbench) return;
+    if (!_toolsVisible) setState(() => _toolsVisible = true);
+    _startToolsIdle();
+  }
+
+  void _toolsAlwaysOn() {
+    _toolsTimer?.cancel();
+    _toolsTimer = null;
+    _toolsVisible = true;
   }
 
   void _notify(Object error) {
@@ -119,6 +175,13 @@ class _EngineRendererScreenState extends State<EngineRendererScreen> {
 
   void _focus(int target, {bool force = false}) {
     if (!mounted) return;
+    if (_repair) {
+      final ring = (target == 18 || target == 19) ? target : null;
+      if (ring != _repairRing) {
+        _repairRing = ring;
+        _syncSelection();
+      }
+    }
     if (target >= 0) {
       if (!_building) return;
       if (_target != target) setState(() => _target = target);
@@ -148,6 +211,7 @@ class _EngineRendererScreenState extends State<EngineRendererScreen> {
       setState(() => _picked = null);
       _changeBench(before);
     }
+    _syncSelection();
   }
 
   void _pageChanged(int page) {
@@ -166,6 +230,7 @@ class _EngineRendererScreenState extends State<EngineRendererScreen> {
       _workbench = false;
       _page = page;
       _picked = null;
+      _toolsAlwaysOn();
     });
     _changeBench(before);
     _controls?.openPage(page);
@@ -177,7 +242,9 @@ class _EngineRendererScreenState extends State<EngineRendererScreen> {
       _workbench = true;
       _picked = null;
       _expanded = false;
+      _toolsVisible = true;
     });
+    _startToolsIdle();
     _changeBench(before);
   }
 
@@ -190,7 +257,9 @@ class _EngineRendererScreenState extends State<EngineRendererScreen> {
     setState(() {
       _picked = null;
       _repair = true;
+      _repairRing = null;
       _workbench = false;
+      _toolsAlwaysOn();
     });
     _changeBench(before);
   }
@@ -200,7 +269,9 @@ class _EngineRendererScreenState extends State<EngineRendererScreen> {
     setState(() {
       _repair = false;
       _job = false;
+      _repairRing = null;
     });
+    _syncSelection();
     _controls?.refreshBench();
     _changeBench(before);
     if (_building) _focus(0);
@@ -244,7 +315,10 @@ class _EngineRendererScreenState extends State<EngineRendererScreen> {
     if (_building) {
       _controls?.inspectPart(id, cylinder);
     } else if (id < 7) {
-      setState(() => _picked = id == _picked ? null : id);
+      setState(() {
+        _picked = id == _picked ? null : id;
+        _pickedCylinder = cylinder;
+      });
     }
   }
 
@@ -268,6 +342,14 @@ class _EngineRendererScreenState extends State<EngineRendererScreen> {
             IconButton(tooltip: 'Dismiss', onPressed: () => setState(() => _picked = null), icon: const Icon(Icons.close, size: 18)),
           ]),
           Text(partRole(s, id), style: const TextStyle(fontSize: 12, color: InkTone.muted)),
+          const SizedBox(height: 4),
+          // Where this group sits in the whole assembly, from the same
+          // partInfo table the console uses. No invented measurements.
+          Text(
+            'Assembly · ${s.engineName} · ${partInfo(s).map((p) => p.name).join(' / ')}',
+            maxLines: 2, overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 11, color: InkTone.muted),
+          ),
         ],
       )));
     },
@@ -309,6 +391,32 @@ class _EngineRendererScreenState extends State<EngineRendererScreen> {
       ]);
     },
   );
+
+  /// Compact framing that stays put while the camera strip fades. Reframe
+  /// uses the same part-camera mapping as Explore; Whole resets the camera.
+  Widget _workbenchFrameBar() => _Plate(child: Row(mainAxisSize: MainAxisSize.min, children: [
+    IconButton(
+      key: const Key('workbench-reframe'),
+      tooltip: 'Reframe selection',
+      onPressed: () {
+        final s = _monitor.value?.state;
+        final part = _picked ?? _selectedPart.value;
+        if (s != null && part != null) {
+          _viewportChannel.invokeMethod<void>('setCameraPreset',
+            {'preset': partCameraPreset(s, part)}).catchError(_notify);
+        } else {
+          _viewportChannel.invokeMethod<void>('resetCamera').catchError(_notify);
+        }
+      },
+      icon: const Icon(Icons.center_focus_strong, size: 20),
+    ),
+    IconButton(
+      key: const Key('workbench-whole'),
+      tooltip: 'Whole engine',
+      onPressed: () => _viewportChannel.invokeMethod<void>('resetCamera').catchError(_notify),
+      icon: const Icon(Icons.zoom_out_map, size: 19),
+    ),
+  ]));
 
   Widget _focusBar() => _Plate(child: Row(mainAxisSize: MainAxisSize.min, children: [
     TextButton.icon(key: const Key('focus-auto'), onPressed: () {
@@ -353,13 +461,26 @@ class _EngineRendererScreenState extends State<EngineRendererScreen> {
         final insets = EdgeInsets.fromLTRB(0, (44 / viewHeight).clamp(0, .22),
           _building && space > 290 ? 54 / viewWidth : 0,
           (math.max(keyboard, obstruction + (_building && space > 175 ? 52 : 0)) / viewHeight).clamp(0, .66));
-        WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) _syncInsets(insets); });
-        return Stack(children: [
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) { _syncInsets(insets); _syncSelection(); }
+        });
+        final content = Stack(children: [
           Positioned.fill(left: companion, right: rail, bottom: bottom,
             child: EngineRendererView(onPartPicked: _handlePartPicked)),
           Positioned.fill(left: companion, right: rail, bottom: bottom,
             child: Offstage(offstage: _building || _workbench,
               child: _PartLabelOverlay(monitor: _monitor, labels: _partLabels, selected: _selectedPart))),
+          // Ring end-gap dimension, projected by native between the cut
+          // faces. Only meaningful while the repair macro exposes the gap.
+          Positioned.fill(left: companion, right: rail, bottom: bottom,
+            child: ValueListenableBuilder<ConsoleSnapshot?>(
+              valueListenable: _monitor,
+              builder: (context, data, _) {
+                final dim = _dimensionOf(data?.state);
+                if (!dim.valid || !_repair || _buildConsole) return const SizedBox.shrink();
+                return IgnorePointer(child: DimensionOverlay(
+                  endpoints: dim.endpoints, valueMm: dim.valueMm));
+              })),
           Positioned(right: 0, bottom: 0,
             width: docked ? width : (rail > 0 ? rail : 360), height: controlsHeight,
             child: Offstage(offstage: _workbench || _repair,
@@ -391,7 +512,15 @@ class _EngineRendererScreenState extends State<EngineRendererScreen> {
               child: SingleChildScrollView(child: _partCard(_picked!)))),
           if (space > 290 || (!_building && space > 110 && viewWidth > 215))
             Positioned(right: rail + 8, bottom: bottom + obstruction + 8 + (_building ? 50 : 0),
-              child: CameraControls(compact: space <= 290)),
+              child: _workbench
+                ? AnimatedOpacity(
+                    opacity: _toolsVisible ? 1 : 0,
+                    duration: const Duration(milliseconds: 220),
+                    child: IgnorePointer(ignoring: !_toolsVisible,
+                      child: CameraControls(compact: space <= 290)))
+                : CameraControls(compact: space <= 290)),
+          if (_workbench && space > 110)
+            Positioned(left: 8, bottom: bottom + obstruction + 8, child: _workbenchFrameBar()),
           if (_building && space > 138)
             Positioned(left: companion + 8, bottom: bottom + 8, child: _focusBar()),
           if (companion > 0)
@@ -410,6 +539,15 @@ class _EngineRendererScreenState extends State<EngineRendererScreen> {
                 )),
               )))),
         ]);
+        // Any pointer activity over the workbench wakes the faded tools.
+        return _workbench
+          ? Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerDown: (_) => _wakeTools(),
+              onPointerMove: (_) => _wakeTools(),
+              onPointerHover: (_) => _wakeTools(),
+              child: content)
+          : content;
       })),
     ),
   );
@@ -553,4 +691,172 @@ class _PartLabelOverlay extends StatelessWidget {
         return Stack(clipBehavior: Clip.none, children: children);
       });
     });
+}
+
+/// Ring-gap dimension payload echoed by the renderer. Native only sets
+/// dimValid when a ring is selected and both cut-face points project
+/// on-screen; malformed values mean "no dimension", never a guess.
+({List<double> endpoints, double valueMm, bool valid}) _dimensionOf(
+    EngineControlsState? state) {
+  const none = (endpoints: <double>[], valueMm: 0.0, valid: false);
+  if (state == null || !state.dimValid ||
+      state.dimEndpoints.length != 4 || !state.dimValueMm.isFinite) {
+    return none;
+  }
+  for (final v in state.dimEndpoints) {
+    if (!v.isFinite) return none;
+  }
+  return (endpoints: state.dimEndpoints, valueMm: state.dimValueMm, valid: true);
+}
+
+/// Drafting-style dimension between the two projected ring cut faces.
+/// [endpoints] is [ax, ay, bx, by], normalized 0..1 with origin top-left —
+/// the same convention as partAnchors. Draws extension lines from the metal
+/// points, a dimension line with end ticks, and the measured value on a dark
+/// plate. The label dodges the endpoints and the viewport edges; it is never
+/// clipped.
+class DimensionOverlay extends StatelessWidget {
+  const DimensionOverlay({
+    super.key,
+    required this.endpoints,
+    required this.valueMm,
+    this.valid = true,
+  });
+
+  final List<double> endpoints;
+  final double valueMm;
+  final bool valid;
+
+  bool get _usable {
+    if (!valid || endpoints.length != 4 || !valueMm.isFinite) return false;
+    for (final v in endpoints) {
+      if (!v.isFinite) return false;
+    }
+    return true;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_usable) return const SizedBox.shrink();
+    return Semantics(
+      key: const Key('dimension-overlay-label'),
+      container: true,
+      readOnly: true,
+      label: 'Ring end gap ${valueMm.toStringAsFixed(3)} mm',
+      child: CustomPaint(
+        painter: _DimensionPainter(endpoints: endpoints, valueMm: valueMm),
+        size: Size.infinite,
+      ),
+    );
+  }
+}
+
+class _DimensionPainter extends CustomPainter {
+  _DimensionPainter({required this.endpoints, required this.valueMm});
+
+  final List<double> endpoints;
+  final double valueMm;
+
+  static const _reach = 18.0; // extension-line offset from the metal points
+  static const _margin = 4.0;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final a = Offset(endpoints[0] * size.width, endpoints[1] * size.height);
+    final b = Offset(endpoints[2] * size.width, endpoints[3] * size.height);
+    final delta = b - a;
+    final length = delta.distance;
+    if (length < 2 || size.width < 24 || size.height < 24) return;
+    final dir = delta / length;
+    var normal = Offset(-dir.dy, dir.dx);
+    final mid = (a + b) / 2;
+    // Push the dimension line toward the side with more room.
+    if (!_inside(mid + normal * _reach, size)) normal = -normal;
+    final ea = a + normal * _reach, eb = b + normal * _reach;
+
+    final line = Paint()
+      ..color = InkTone.accent
+      ..strokeWidth = 1.4
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+    final faint = Paint()
+      ..color = InkTone.accent.withValues(alpha: .55)
+      ..strokeWidth = 1.0
+      ..strokeCap = StrokeCap.round;
+    final dot = Paint()..color = InkTone.accent;
+    // Extension lines run from the cut faces past the dimension line.
+    canvas.drawLine(a, ea + normal * 4, faint);
+    canvas.drawLine(b, eb + normal * 4, faint);
+    canvas.drawLine(ea, eb, line);
+    final tick = (dir + normal) * 4.5;
+    canvas.drawLine(ea - tick, ea + tick, line);
+    canvas.drawLine(eb - tick, eb + tick, line);
+    canvas.drawCircle(a, 2, dot);
+    canvas.drawCircle(b, 2, dot);
+
+    final text = TextPainter(
+      text: TextSpan(
+        text: '${valueMm.toStringAsFixed(3)} mm',
+        style: instrumentStyle.copyWith(
+          color: InkTone.accent, fontSize: 12, fontWeight: FontWeight.w600),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout();
+    const pad = EdgeInsets.symmetric(horizontal: 7, vertical: 3);
+    final w = text.width + pad.horizontal, h = text.height + pad.vertical;
+    final rect = _labelRect(mid + normal * _reach, normal, w, h, size, [a, b]);
+    final plate = RRect.fromRectAndRadius(rect, const Radius.circular(4));
+    canvas.drawRRect(plate, Paint()..color = const Color(0xf00d1013));
+    canvas.drawRRect(plate, Paint()
+      ..color = InkTone.edge
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1);
+    text.paint(canvas, rect.topLeft + Offset(pad.left, pad.top));
+    text.dispose();
+  }
+
+  bool _inside(Offset p, Size size) =>
+      p.dx >= _margin && p.dy >= _margin &&
+      p.dx <= size.width - _margin && p.dy <= size.height - _margin;
+
+  /// Prefer a plate clear of the header strip, the endpoints and the edges;
+  /// fall back to a clamped position so the value is never clipped.
+  Rect _labelRect(Offset center, Offset normal, double w, double h,
+      Size size, List<Offset> avoid) {
+    Rect at(Offset c) => Rect.fromCenter(center: c, width: w, height: h);
+    bool ok(Rect r, {bool clearHeader = true}) =>
+        r.left >= _margin && r.top >= (clearHeader ? 52 : _margin) &&
+        r.right <= size.width - _margin && r.bottom <= size.height - _margin &&
+        avoid.every((p) => !r.inflate(2).contains(p));
+    final candidates = [
+      center,
+      center + normal * (h / 2 + 10),
+      center - normal * (h / 2 + 10),
+      center + normal * (h + 14),
+      center - normal * (h + 14),
+    ];
+    for (final clearHeader in [true, false]) {
+      for (final c in candidates) {
+        final r = at(c);
+        if (ok(r, clearHeader: clearHeader)) return r;
+      }
+    }
+    return at(Offset(
+      center.dx.clamp(w / 2 + _margin, math.max(w / 2 + _margin, size.width - w / 2 - _margin)),
+      center.dy.clamp(h / 2 + _margin, math.max(h / 2 + _margin, size.height - h / 2 - _margin)),
+    ));
+  }
+
+  @override
+  bool shouldRepaint(_DimensionPainter oldDelegate) {
+    if (oldDelegate.valueMm != valueMm ||
+        oldDelegate.endpoints.length != endpoints.length) {
+      return true;
+    }
+    for (var i = 0; i < endpoints.length; i++) {
+      if (oldDelegate.endpoints[i] != endpoints[i]) return true;
+    }
+    return false;
+  }
 }

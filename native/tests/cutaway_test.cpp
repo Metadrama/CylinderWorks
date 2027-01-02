@@ -832,6 +832,8 @@ void checkBenchCamera(SceneRenderer& scene, const char* dir) {
     };
     const auto saved = camera.CurrentView();
     command(R"({"op":"enter"})");
+    const auto fresh = scene.ProjectPartAnchors();
+    assert(fresh.selectedPart==-1 && fresh.selectedCylinder==0 && fresh.groupMask==0 && !fresh.dimValid);
     scene.BenchFocus(0,true);
     assert(sameView(saved));
     scene.PrepareFrame(.1f);
@@ -957,23 +959,73 @@ void checkBenchCamera(SceneRenderer& scene, const char* dir) {
                     const auto p = project(offset+Vec3{x,y,z});
                     assert(p.x>.02f && p.x<.66f && p.y>.04f && p.y<.89f);
                 }
+            if (part==Fasteners2) {
+                // Every nut shares the fasteners part id: the whole set lights.
+                const auto base = capture(scene,nullptr,"");
+                scene.SetSelection(Fasteners2,f.focusCylinder,0);
+                assert(changed(base,capture(scene,nullptr,""))>0);
+                scene.SetSelection(-1,0,0);
+                assert(capture(scene,nullptr,"")==base);
+            }
             if (part==18) {
                 assert(camera.Distance()<.7f);
-                capture(scene,dir,"bench_gap_"+std::to_string(f.cylinders));
+                const auto gapBase = capture(scene,dir,"bench_gap_"+std::to_string(f.cylinders));
                 bool picked = false;
                 for (float x : {.34f,.29f,.39f,.24f,.44f}) for (float y : {.465f,.425f,.505f})
                     picked |= scene.PickPart(x,y)==100*(f.focusCylinder+1)+part;
                 assert(picked);
+                // The dimension lands between the two filed end faces.
+                const unsigned ringGroup = (1u<<TopRing2)|(1u<<SecondRing2);
+                scene.SetSelection(TopRing2,f.focusCylinder,ringGroup);
+                const auto anchors = scene.ProjectPartAnchors();
+                assert(anchors.selectedPart==TopRing2 && anchors.selectedCylinder==f.focusCylinder);
+                assert(anchors.groupMask==ringGroup);
+                assert(anchors.dimValid);
+                const double gapMm = f.benchSpec.topEnd.EffectiveColdEndGapMm(f.geometry.bore);
+                assert(std::abs(anchors.dimValueMm-gapMm)<1e-3);
+                for (int k=0;k<4;++k) assert(anchors.dim[k]>.02f && anchors.dim[k]<.98f);
+                assert(std::hypot(anchors.dim[0]-anchors.dim[2],anchors.dim[1]-anchors.dim[3])>1e-4f);
+                Vec3 ea{}, eb{};
+                assert(core.RingGapEndpoints(f.focusCylinder,ea,eb));
+                const float bankZ = f.cylinders>1
+                    ? (f.focusCylinder-(f.cylinders-1)*.5f)*float(f.geometry.inlinePitchMm*.01) : 0.f;
+                const Vec3 place{offset.x,0,bankZ+offset.z};
+                const auto pa = project(ea+place), pb = project(eb+place);
+                assert(std::abs(pa.x-anchors.dim[0])<1e-4f && std::abs(pa.y-anchors.dim[1])<1e-4f);
+                assert(std::abs(pb.x-anchors.dim[2])<1e-4f && std::abs(pb.y-anchors.dim[3])<1e-4f);
+                // The highlight renders on the ring; clearing restores the frame.
+                const auto gapLit = capture(scene,dir,"bench_gap_selected_"+std::to_string(f.cylinders));
+                assert(changed(gapBase,gapLit)>0);
+                // Both endpoints must be on-screen for a valid dimension.
+                scene.MoveAssemblyByScreenDelta(4000.f,0.f);
+                assert(!scene.ProjectPartAnchors().dimValid);
+                core.SetPlaneOffset(offset.x,offset.z);
+                assert(scene.ProjectPartAnchors().dimValid);
+                scene.SetSelection(-1,0,0);
+                const auto cleared = scene.ProjectPartAnchors();
+                assert(cleared.selectedPart==-1 && !cleared.dimValid && cleared.dimValueMm==0);
+                assert(capture(scene,nullptr,"")==gapBase);
+                // Non-ring selections never emit a dimension.
+                scene.SetSelection(PistonBody2,f.focusCylinder,0);
+                assert(!scene.ProjectPartAnchors().dimValid);
+                scene.SetSelection(-1,0,0);
                 scene.Zoom(5.f);
                 assert(camera.Distance()<.05f); // inside the old near plane
                 project(camera.Target());
             }
         }
         command(R"({"op":"cancel"})");
+        // Rings back in the bore: no dimension outside the repair macro.
+        scene.SetSelection(TopRing2,f.focusCylinder,0);
+        assert(!scene.ProjectPartAnchors().dimValid);
+        scene.SetSelection(-1,0,0);
         scene.BenchFocus(-2,false);
         assert(sameView(manual));
     }
     command(R"({"op":"exit"})");
+    scene.SetSelection(TopRing2,0,0);
+    assert(!scene.ProjectPartAnchors().dimValid);
+    scene.SetSelection(-1,0,0);
     scene.SetViewportInsets(0,0,0,0);
     scene.SetResolutionScaleLocked(false);
     core.SetConfig(original);

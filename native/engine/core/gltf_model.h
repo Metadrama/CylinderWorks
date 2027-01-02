@@ -54,6 +54,17 @@ public:
                    const Pose* poses, int cylinders, unsigned visible,
                    bool assembled = false, float clipZ = 2.0f) const;
 
+    // Selection highlight: part is a TopPart2T id (or -1 to clear), cylinder
+    // gates the highlight to one module (-1 = every module), groupMask bits
+    // mark related parts for a fainter sibling highlight.
+    void SetSelection(int part, int cylinder, unsigned groupMask);
+    // Centers of the two filed end faces of the selected ring (TopRing2 when
+    // the selection is not a ring), in module-local scene units (100 mm per
+    // unit) — the same space as part anchors before the bank-z and plane
+    // offsets. True only in Build stage >= 3 for the serviced cylinder, where
+    // the loose ring is squared up in the removed liner and the gap exposed.
+    bool RingGapEndpoints(int cylinder, Vec3& a, Vec3& b) const;
+
 private:
     struct Batch {
         GLuint vao{}, vbo{}, ebo{};
@@ -91,7 +102,12 @@ private:
     std::vector<Batch> meshes_;
     ShaderProgram shader_;
     GLint vp_{}, model_{}, eye_{}, material_{}, color_{}, tier_{}, gas_{}, cycle_{}, offset_{}, engine_{};
-    GLint boreRoof_{}, sparkY_{}, boreZ_{}, clipPlane_{};
+    GLint boreRoof_{}, sparkY_{}, boreZ_{}, clipPlane_{}, selected_{}, group_{};
+    int selectedPart_ = -1, selectedCylinder_ = 0;
+    unsigned groupMask_ = 0;
+    // Ring pack dimensions cached by SetWorkbench for the gap dimension callout.
+    double ringRadiusMm_ = 27., ringGapMm_ = 0;
+    int ringCount_ = 2;
     const Binding* bindings_ = kBinding;
     int joints_ = JointCount;
     int engineId_ = 0;

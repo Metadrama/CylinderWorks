@@ -42,6 +42,9 @@ class _Bench {
       case 'setViewSize':
       case 'setViewportInsets':
         return null;
+      case 'setSelection':
+        // UI selection sync, not an engine mutation; like viewport passthrough.
+        return snapshot;
     }
     commands.add(call);
     if (call.method == 'setPaused') {

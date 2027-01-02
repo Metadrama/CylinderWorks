@@ -264,6 +264,12 @@ void SceneRenderer::SetViewportInsets(float left, float top, float right, float 
     usable_ = usable;
     if (benchTarget_ >= 0) FitBenchTarget();
 }
+void SceneRenderer::SetSelection(int part, int cylinder, unsigned groupMask) {
+    selectedPart_ = part;
+    selectedCylinder_ = cylinder;
+    groupMask_ = groupMask;
+    engineCore_.SetSelection(part, cylinder, groupMask);
+}
 int SceneRenderer::PickPart(float nx, float ny) const {
     if (!std::isfinite(nx) || !std::isfinite(ny)) return -1;
     Vec3 origin{}, dir{};
@@ -414,6 +420,46 @@ SceneRenderer::PartAnchors SceneRenderer::ProjectPartAnchors() const {
         out.coords[2 * i] = nx;
         out.coords[2 * i + 1] = ny;
         out.mask |= 1u << i;
+    }
+    out.selectedPart = selectedPart_;
+    out.selectedCylinder = selectedCylinder_;
+    out.groupMask = groupMask_;
+    // Dimension the exposed ring end gap only in the repair macro (stage >= 3)
+    // with a ring selected; the callout must land on visible cut faces.
+    if (twoStroke && (selectedPart_ == TopRing2 || selectedPart_ == SecondRing2)) {
+        const auto f = engineCore_.Capture();
+        Vec3 a{}, b{};
+        if (f.benchStage >= 3 && engineCore_.RingGapEndpoints(f.focusCylinder, a, b)) {
+            // Same placement as the part anchors: focus-cylinder bank offset
+            // plus the assembly plane offset, then the shared vp/w/NDC math.
+            const float bankZ = f.cylinders > 1
+                ? (f.focusCylinder - (f.cylinders - 1) * 0.5f) *
+                  static_cast<float>(f.geometry.inlinePitchMm * .01)
+                : 0.f;
+            const Vec3 shift{engineCore_.PlaneOffsetX(), 0.f,
+                             bankZ + engineCore_.PlaneOffsetZ()};
+            a = a + shift;
+            b = b + shift;
+            const auto project = [&](const Vec3& p, double& nx, double& ny) {
+                const float w = m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15];
+                if (!(w > 1e-4f)) return false;
+                const float cx = m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12];
+                const float cy = m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13];
+                nx = static_cast<double>(cx / w) * 0.5 + 0.5;
+                ny = 0.5 - static_cast<double>(cy / w) * 0.5;
+                return nx > 0.02 && nx < 0.98 && ny > 0.02 && ny < 0.98;
+            };
+            double ax = 0, ay = 0, bx = 0, by = 0;
+            if (project(a, ax, ay) && project(b, bx, by)) {
+                out.dim[0] = static_cast<float>(ax);
+                out.dim[1] = static_cast<float>(ay);
+                out.dim[2] = static_cast<float>(bx);
+                out.dim[3] = static_cast<float>(by);
+                out.dimValid = true;
+            }
+            out.dimValueMm = static_cast<float>(
+                f.benchSpec.topEnd.EffectiveColdEndGapMm(f.geometry.bore));
+        }
     }
     return out;
 }
