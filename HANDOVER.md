@@ -2,6 +2,8 @@
 
 Local branch `feature/visual-alpha5` from committed alpha.4 `c87bbae`. Addresses the "still looks like a toy" feedback. No physics changes; Reference Lab and private-data handling unchanged.
 
+**Product mental map (committed):** [`docs/PRODUCT_OUTLOOK.md`](docs/PRODUCT_OUTLOOK.md) is the curated spec (positioning, near-1:1 fidelity, diagnostics, hierarchy, acceptance checks); [`docs/CHRONOLOGY.md`](docs/CHRONOLOGY.md) is the full decision timeline from the "toy" feedback through the data-first pivot to alpha.5.
+
 - **Selection highlight**: `uSelected`/`uGroup` uniforms; the exact picked part gets a crisp amber silhouette edge, group-mask siblings a fainter glow. Selection is pushed to native via `setSelection` (also auto-set on pick) and echoed per frame; Flutter sends it on every pick/isolate change and, during a repair job, on the inspected ring.
 - **Ring-gap dimension**: `GltfModel::RingGapEndpoints` reconstructs the two filed cut-face centers from the split-ring math; `ProjectPartAnchors` projects them into `dimEndpoints` with `dimValueMm` = effective cold gap, `dimValid` only when bench stage ≥ 3, a ring is selected and both points are on-screen. Flutter `DimensionOverlay` draws extension lines + dimension + mm label between the cut faces in the repair macro.
 - **Materials / cut faces**: refined metal/roughness (machined brighter/smoother, cast duller/rougher, ceramic dielectric); GLB `section`/`cut2t`/`*_section` materials and clip backfaces overridden to a calm warm-gray cut finish; thin machined-edge catch. Saturated colour now reserved for intake/exhaust function and selection.
