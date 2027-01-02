@@ -9,6 +9,7 @@ Local branch `feature/visual-alpha5` from committed alpha.4 `c87bbae`. Addresses
 - Bridge: new `ControlsSnapshot`/map keys `selectedPart`, `selectedCylinder`, `selectionGroupMask`, `dimEndpoints`(4), `dimValueMm`, `dimValid`; additive Kotlin `setSelection` path; Dart `engine_state` parses them.
 - Verification: Flutter **117/117**; native optimized **12/12** and ASan/UBSan **12/12**, both on the final delivered tree. Linux release driven under Xvfb: before/after cut faces, the 1.851 mm gap callout between cut faces, piston selection + Assembly card, wide layout.
 - Delivery in Files: `CylinderWorks-2.0.0-alpha.5-arm64.apk` (versionCode 2019, SHA-256 `3b212d5ef51f0b1d007e91f41d7cc8a8bc5ac7780908ae93ad38e2aeea7e24f4`, dev cert, replay pack included) and `CylinderWorks-2.0.0-alpha.5-preview.png`. Private; do not publish. S21 Ultra device checks remain with the operator.
+- **Pushed to GitHub** via the Git Data API (direct `git push` is DNS-blocked): branch [`feature/visual-alpha5`](https://github.com/Metadrama/CylinderWorks/tree/feature/visual-alpha5) = alpha.3 `1c702be` → alpha.4 `45e7dc3` → alpha.5 `609715c`, verified byte-identical to the local tree (fetch diff = 0). `master` and `feature/workbench-alpha3` (alpha.3) untouched. Local tip `2d5264a`.
 
 ---
 
