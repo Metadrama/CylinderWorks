@@ -273,7 +273,7 @@ class _EngineRendererScreenState extends State<EngineRendererScreen> {
     },
   );
 
-  Widget _header() => ValueListenableBuilder<ConsoleSnapshot?>(
+  Widget _header(double width) => ValueListenableBuilder<ConsoleSnapshot?>(
     valueListenable: _monitor,
     builder: (context, data, _) {
       final s = data?.state;
@@ -282,16 +282,27 @@ class _EngineRendererScreenState extends State<EngineRendererScreen> {
       final cc = draft ? data!.draft.totalDisplacementCc : s?.totalDisplacementCc ?? 0;
       final label = _job ? 'SERVICE COPY' : s == null ? 'CONNECTING' :
           '${draft ? 'DRAFT  ·  ' : ''}${s.isTwoStroke ? '2T' : '4T'}${cylinders > 1 ? ' ×$cylinders' : ''}  /  ${cc.round()} cc';
+      final compact = _workbench && width < 510;
+      final title = Text(_repair ? 'Ring service' : _building ? 'Build' : 'CylinderWorks',
+        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, letterSpacing: -.35));
+      final spec = Text(label, style: instrumentStyle.copyWith(color: draft || _job ? InkTone.accent : InkTone.muted));
       return Row(children: [
-        if (!_workbench) IconButton(onPressed: _back, tooltip: 'Back', icon: const Icon(Icons.arrow_back_rounded, size: 20))
-        else const Padding(padding: EdgeInsets.only(left: 8, right: 7), child: Icon(Icons.settings_input_component, size: 18, color: InkTone.accent)),
-        Expanded(child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: Text(
-          _repair ? 'Ring service' : _building ? 'Build' : 'CylinderWorks',
-          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, letterSpacing: -.35)))),
-        Expanded(child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerRight, child: Text(label,
-          style: instrumentStyle.copyWith(color: draft || _job ? InkTone.accent : InkTone.muted)))),
+        if (compact) ...[
+          const SizedBox(width: 8),
+          Expanded(child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft,
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [title, spec]))),
+        ] else ...[
+          if (!_workbench) IconButton(onPressed: _back, tooltip: 'Back', icon: const Icon(Icons.arrow_back_rounded, size: 20))
+          else const Padding(padding: EdgeInsets.only(left: 8, right: 7), child: Icon(Icons.settings_input_component, size: 18, color: InkTone.accent)),
+          Expanded(child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: title)),
+          Expanded(child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerRight, child: spec)),
+        ],
         const SizedBox(width: 8),
         if (_workbench) ...[
+          ConstrainedBox(constraints: BoxConstraints(maxWidth: math.min(160.0, width * .38)),
+            child: ReferenceLabButton(key: const Key('workbench-open-reference'),
+              onPressed: () => _controls?.openReferenceLab())),
+          const SizedBox(width: 4),
           IconButton(tooltip: 'View', onPressed: () => _controls?.openViewSheet(), icon: const Icon(Icons.visibility_outlined, size: 20)),
           IconButton(tooltip: 'Settings', onPressed: () => _controls?.openSettingsDialog(), icon: const Icon(Icons.settings_outlined, size: 20)),
         ] else const SizedBox(width: 12),
@@ -373,7 +384,7 @@ class _EngineRendererScreenState extends State<EngineRendererScreen> {
             Positioned(top: 0, height: 48, left: companion, right: rail, child: DecoratedBox(
               decoration: const BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter,
                 colors: [Color(0xe80d1013), Color(0x000d1013)])),
-              child: Padding(padding: const EdgeInsets.symmetric(horizontal: 4), child: _header()))),
+              child: Padding(padding: const EdgeInsets.symmetric(horizontal: 4), child: _header(viewWidth)))),
           if (_picked != null && space > 140) Positioned(top: 44, left: companion + 8,
             width: math.min(viewWidth - 16, 364),
             child: ConstrainedBox(constraints: BoxConstraints(maxHeight: space - 52),

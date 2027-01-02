@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../reference/reference_lab.dart';
 import 'bench_channel.dart';
 import 'bench_specs.dart';
 import 'parts_editor.dart';
@@ -62,6 +63,25 @@ const _modeLabels = {
 String _trimmed(double value, int digits) {
   final text = value.toStringAsFixed(digits);
   return text.contains('.') ? text.replaceFirst(RegExp(r'\.?0+$'), '') : text;
+}
+
+class ReferenceLabButton extends StatelessWidget {
+  const ReferenceLabButton({super.key, required this.onPressed});
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => TextButton(
+    onPressed: onPressed,
+    style: TextButton.styleFrom(
+      foregroundColor: InkTone.accent, backgroundColor: InkTone.selected,
+      shape: keyShape, padding: const EdgeInsets.symmetric(horizontal: 8),
+      minimumSize: const Size(0, 40), visualDensity: VisualDensity.standard,
+    ),
+    child: const FittedBox(fit: BoxFit.scaleDown, child: Row(spacing: 6, children: [
+      Icon(Icons.menu_book_outlined, size: 16),
+      Text('Reference Lab', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+    ])),
+  );
 }
 
 class EngineControlsPanel extends StatefulWidget {
@@ -169,6 +189,57 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
 
   void openViewSheet() => _openViewSheet();
   void openSettingsDialog() => _openSettingsDialog();
+
+  bool _referenceOpen = false;
+
+  Future<void> openReferenceLab() async {
+    final bench = ModalRoute.of(context);
+    if (_referenceOpen || bench == null || !bench.isCurrent) return;
+    if (_applying || _shopBusy) {
+      _storageWarning('Finish the current workshop operation first.');
+      return;
+    }
+    setState(() => _referenceOpen = true);
+    var resume = false;
+    try {
+      // Drain any pending start/pull before deciding whether we own a pause.
+      // Ordinary commands and polling stay gated through the return transition.
+      await _tail;
+      if (!mounted || !bench.isCurrent) return;
+      await _enqueue('getControls');
+      if (!mounted || !bench.isCurrent) return;
+      if (!_connected) {
+        _storageWarning('Could not check engine status. Try again in a moment.');
+        return;
+      }
+      if (_dyno.pulling) {
+        _storageWarning('Finish the dyno pull before opening Reference Lab.');
+        return;
+      }
+      if ((_state.active || _state.state == 4) && !_state.paused) {
+        await _enqueue('setPaused', {'paused': true});
+        if (!mounted) return;
+        if (!_connected || !_state.paused || _dyno.pulling) {
+          _storageWarning('Could not pause the engine. Reference Lab stayed closed.');
+          return;
+        }
+        resume = true;
+      }
+      if (!bench.isCurrent) return;
+      final route = MaterialPageRoute<void>(builder: (_) => const ReferenceLabScreen());
+      await Navigator.of(context).push(route);
+      await route.completed;
+    } finally {
+      if (mounted && resume) {
+        await _enqueue('setPaused', {'paused': false});
+        if (mounted && (!_connected || _state.paused)) {
+          _storageWarning('Could not resume the engine. Check Run controls.');
+        }
+      }
+      if (mounted) setState(() => _referenceOpen = false);
+    }
+  }
+
   void toggleStartStop() {
     if (!_connected) return;
     _send('setRpm', {'rpm': _state.active ? 0.0 : _idle});
@@ -303,9 +374,13 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
     }
   }
 
+  void _send(String method, [Map<String, Object?>? args, EngineTuneValues? followTune]) {
+    if (!_referenceOpen) _enqueue(method, args, followTune);
+  }
+
   // Serialize complete operations, including resume after a paused Start/Stop
   // and restoring the lab governor. No stale poll can overwrite a command.
-  void _send(String method, [Map<String, Object?>? args, EngineTuneValues? followTune]) {
+  Future<void> _enqueue(String method, [Map<String, Object?>? args, EngineTuneValues? followTune]) {
     final revision = ++_revision;
     final draft = _draftRevision;
     _busy = true;
@@ -420,6 +495,7 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
       widget.onStateChanged?.call(next);
       widget.onSnapshot?.call(_snapshot);
     });
+    return _tail;
   }
 
   double get _maxIdle => _state.maxIdle > _state.minIdle ? _state.maxIdle : _state.minIdle + 1000;
@@ -1178,7 +1254,7 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
     final s = _state;
     return GamepadControls(
       key: _gamepad,
-      connected: _connected, epoch: s.throttleEpoch, paused: s.paused,
+      connected: _connected && !_referenceOpen, epoch: s.throttleEpoch, paused: s.paused,
       pulling: _dyno.pulling, running: s.state == 2,
       onStartStop: () => _send('setRpm', {'rpm': s.active ? 0.0 : _idle}),
       onPause: () => _send('setPaused', {'paused': !s.paused}),
@@ -1234,7 +1310,7 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
                       channel: _controls,
                       epoch: s.throttleEpoch,
                       opening: s.throttleOpening,
-                      enabled: s.state == 2,
+                      enabled: !_referenceOpen && s.state == 2,
                       height: pinnedGrip,
                     ),
                   ),
@@ -1779,12 +1855,10 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
 
   Widget _lab(double gripHeight) {
     final s = _state;
-    if (!_connected && _labTab == _LabTab.dyno) {
-      return const Text('Waiting for engine measurements…');
-    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        ReferenceLabButton(key: const Key('lab-open-reference'), onPressed: openReferenceLab),
         _focusChips(),
         _subTabs(_LabTab.values, _labLabels, _labTab,
             (tab) {
@@ -1834,7 +1908,7 @@ class EngineControlsPanelState extends State<EngineControlsPanel> {
                     channel: _controls,
                     epoch: _state.throttleEpoch,
                     opening: _state.throttleOpening,
-                    enabled: _state.throttleEpoch >= 0 && !_dyno.pulling,
+                    enabled: !_referenceOpen && _state.throttleEpoch >= 0 && !_dyno.pulling,
                     height: gripHeight,
                   ),
                 ),

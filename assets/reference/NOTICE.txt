@@ -1,0 +1,14 @@
+Optional private replay: Argonne National Laboratory, D3, 2018 Toyota Camry XLE
+https://www.anl.gov/taps/d3-2018-toyota-camry-xle
+
+Vehicle chassis dynamometer recordings, not engine dynamometer data.
+Redistribution rights are unverified. Keep the recordings, generated asset,
+and any builds containing it local for private research. This notice grants
+no distribution rights.
+
+From the project root, run python3 scripts/reference_pack.py to validate the
+sibling CylinderWorks-Camry-Reference directory in memory. Append -- followed
+by a command to include camry.cwr.gz only while that command runs. The wrapper
+removes the asset, not copies in build products or caches. Do not run another
+build concurrently. After an interrupted build, check for a stale asset before
+building without the wrapper.

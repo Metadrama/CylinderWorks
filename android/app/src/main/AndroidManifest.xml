@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application
-        android:label="CylinderWorks 2 α3"
+        android:label="CylinderWorks 2 α4"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

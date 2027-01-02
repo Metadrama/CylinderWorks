@@ -1,4 +1,17 @@
-# CylinderWorks — handover notes (2026-12-28, v2.0.0-alpha.3)
+# CylinderWorks — Reference Lab (2027-01-02, v2.0.0-alpha.4)
+
+Local branch `feature/reference-lab-alpha4`, based on the local alpha.3 tree. See [Reference Lab](docs/REFERENCE_LAB.md) for the offline build wrapper, playback controls and data contract. The existing two-stroke and four-stroke solvers are unchanged.
+
+- Enter **Reference Lab** from the bench header or Lab panel. Playback pauses live operation, rejects active pulls and preserves an existing user pause. Back returns to the bench. Recorded traces are never written to the active engine or its stored build.
+- Private pack: Argonne D3 Camry XLE WLTP cold/hot (61808015 / 61808016), plus five WOT pulls per test (61808023 / 61808044). Use the source panel for conditions. These vehicle traces are not engine maps. The EPA LE paper describes a different test article.
+- Use `python3 scripts/reference_pack.py -- flutter test --no-pub -r expanded` for the extra real-recording test. A checkout without the recording pack exercises the public no-data state instead. Do not commit data, upload the private APK or include it in CI artifacts. Build a public APK separately and confirm the compressed asset is absent.
+- Delivery in workspace Files: `CylinderWorks-2.0.0-alpha.4-arm64.apk` (28,659,754 bytes, versionCode 2018, SHA-256 `0e37207bab0a3fc472d1e1528701ee7343615c2529ca395a4c6e799d3d6808fd`) and `CylinderWorks-2.0.0-alpha.4-preview.png`. The workspace APK is private. The subsequent normal Android build in `build/` was verified to exclude recordings.
+- 107 Flutter tests with private data and six Python packer tests passed. Analyzer: 35 deprecation infos, no warnings/errors. Linux release driven under Xvfb; Android APK verified, not run on a phone. No native solver changes; C++ suites not rerun. Future Flutter compatibility: plan migration off the standalone Kotlin Gradle plugin.
+- Device QA: verify cold/hot temperature at +2.0 s, phase selection, playback speed, interrupted scrubs, unequal WOT tails, table/trace switching, rotation, and gamepad release on entry. Check return from a running and an already-paused engine. Test phone thermal behaviour under sustained playback. The private ARM64 build uses the development signing identity. Back up data before changing signing keys.
+
+---
+
+# Earlier handover notes (2026-12-28, v2.0.0-alpha.3)
 
 Repo: `github.com/Metadrama/CylinderWorks`, default branch `master`.
 Working branch: **`feature/workbench-alpha3`**, cut from `v2/spatial-workbench` `9aa4f03` (which includes PR #12's UI reorganisation). Local checkout: `/home/admin/workspace/CylinderWorks`.

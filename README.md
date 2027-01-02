@@ -2,7 +2,11 @@
 
 A real-time internal-combustion engine simulator and mechanical workshop for Android and Linux.
 
-Current version: **2.0.0-alpha.3** (Android versionCode 17, ARM64, offline).
+Current version: **2.0.0-alpha.4** (Flutter build 18, ARM64, offline).
+
+## Reference Lab
+
+Open **Reference Lab** on the bench or inside **Lab**. The private research build compares recorded Camry XLE cold and hot WLTP cycles and five pairs of wide-open-throttle pulls. Tap the channel name, drag across a trace, step through individual samples or switch to the numerical table. These recordings do not drive or calibrate the engine solver. [Data boundaries, checks and local build instructions](docs/REFERENCE_LAB.md).
 
 ## What it does
 
